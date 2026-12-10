@@ -11,7 +11,8 @@
   - **Smart Model Router & Credit Estimator**: chế độ `FREE_MODE` (mặc định) / `BALANCED_MODE` / `QUALITY_MODE`, tách biệt đơn vị (`USD`, `API_TOKENS`, `FLOW_CREDITS`, `LOCAL_COMPUTE`), ước tính 4 phương án chi phí và cảnh báo rõ chưa có video AI API miễn phí.
   - **Google Flow Assisted Production Handoff**: gom `Character Bible` + từng `Scene Prompt`, Import MP4 gán đúng Scene, kiểm tra tỉ lệ qua `ffprobe` (cảnh báo lệch 16:9 ↔ 9:16), hỗ trợ Import/tạo lại từng cảnh.
   - **FFmpeg & FFprobe Local**: Đã cài tại `%LOCALAPPDATA%\UltimateStudio\tools\ffmpeg\` (`ffmpeg.exe` + `ffprobe.exe`, `libx264`, `aac`, `filter:subtitles`) và kiểm thử render MP4 thật.
+  - **Khảo sát phần cứng P1 ([P1_READINESS.md](P1_READINESS.md))**: i5-12450HX, RTX 3050 6GB VRAM (Driver `581.86`, 6002 MiB free), 12 GB RAM (~2.30 GiB trống), ổ `D:` trống `135.85 GiB`, Python `3.14.10`; khả thi chạy local gọn nhẹ (`Faster Whisper`), hạn chế `Gemma/ComfyUI` do RAM, giữ Cloud-first cho video.
   - **Automated Tests & UI Verify**: `dotnet test` **29/29 PASS** (`0 Warning, 0 Error`); Debug & Release `--verify-ui` + 7 screenshots tại `tmp/screenshots/`.
 - **Blocker còn tồn tại để chốt ULT-017 = DONE**:
-  1. Chưa có API key từ người dùng (`Google AI Studio`, `Cloudflare Workers AI`, `MiniMax`/`Vertex`/`Kling`) nên toàn bộ stage gọi cloud API thật đang ở `NOT_RUN_LIVE / UNCONFIGURED` (Video trả phí ở `BLOCKED` do ngân sách = `$0`).
-  2. Chưa có UAT xác nhận trực tiếp từ người dùng.
+  1. Chưa có API key từ người dùng trong `%LOCALAPPDATA%\UltimateStudio\` (`studio.db` chưa có bản ghi tài khoản `Google AI Studio` / `Cloudflare Workers AI` / video provider trả phí) → các stage gọi cloud API thật đang ở `NOT_RUN_LIVE / UNCONFIGURED` (Video trả phí ở `BLOCKED` do ngân sách = `$0`).
+  2. Chưa hoàn tất Live Smoke Test + Demo MP4 thực tế + UAT xác nhận trực tiếp từ người dùng.

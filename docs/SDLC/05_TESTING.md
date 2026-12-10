@@ -18,6 +18,7 @@
 | UT-29 | `FlowHandoffBundle_AndPerSceneMp4Import_DetectsRatioMismatchAndSupportsRegen` | **REAL Local FFprobe** | **PASS** | Gom Character Bible + 6 cảnh, phát hiện sai tỉ lệ 16:9→9:16 qua `ffprobe`, ghi đè riêng từng cảnh |
 | UI-P0-DBG | `UltimateStudio.exe --verify-ui` (Debug) | Desktop UI thực tế | **PASS** | `tmp/ult017-dbg-verify.json` (`ffmpegAvailable: true`, `ffprobeAvailable: true`) |
 | UI-P0-REL | `release/p0-ai-integration/UltimateStudio.exe --verify-ui` (Release `0.2.2-p0`) | Release UI + Screenshots | **PASS** | `tmp/ult017-rel-verify.json`, 7 ảnh `tmp/screenshots/*.png` |
-| LIVE-FREE-AI | Chạy live `Gemini 3.1 Flash-Lite`, `Gemini 3.8 Flash TTS`, `Cloudflare FLUX.1 Schnell` | Live Cloud API (`$0`) | **NOT_RUN_LIVE (UNCONFIGURED)** | Thiếu API key người dùng nhập trong DPAPI store |
+| LIVE-FREE-AI | Chạy live Google Account Discovery, `Gemini 3.8 Flash`, `Gemini 3.8 Flash TTS`, `Cloudflare FLUX.1 Schnell` | Live Cloud API (`$0`) | **NOT_RUN_LIVE (UNCONFIGURED)** | Thiếu API key người dùng nhập trong DPAPI store (`studio.db` chưa có tài khoản) |
 | LIVE-VIDEO-AI | Chạy live AI Video (`Gemini Omni` / `MiniMax` / `Vertex Veo` / `Kling`) | Live Cloud API (Paid) | **BLOCKED / NOT_RUN_LIVE** | Ngân sách = `0 USD` và chưa có API key trả phí |
-| UAT-017 | Người dùng mở app, thao tác thực tế & xác nhận nghiệm thu | UAT | **NOT RUN** | Đang mở app để người dùng trải nghiệm |
+| HW-P1-SURVEY | Khảo sát phần cứng CPU/GPU/VRAM/RAM/Disk D/CUDA/Python phục vụ `ULT-018` | System Probe (`REAL`) | **PASS** | Đã ghi đầy đủ vào [P1_READINESS.md](../P1_READINESS.md); không tải weights P1 |
+| UAT-017 | Người dùng mở app, thao tác thực tế, sản xuất demo & xác nhận nghiệm thu | UAT | **NOT RUN** | Đã mở `release/p0-ai-integration/UltimateStudio.exe` (`PID 20852`) |

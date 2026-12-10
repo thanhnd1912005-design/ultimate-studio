@@ -14,7 +14,8 @@ WIP = 1 nhiệm vụ chính. Trạng thái BACKLOG / READY / IN_PROGRESS / TESTI
   - Audit hệ sinh thái Google AI (`2026-12-10`) → phát hành [GOOGLE_AI_ECOSYSTEM.md](GOOGLE_AI_ECOSYSTEM.md) và [GOOGLE_MODEL_MATRIX.md](GOOGLE_MODEL_MATRIX.md).
   - Triển khai `GoogleAccountDiscoveryService` (`GET /v1beta/models`), tách 3 kênh Google độc lập, `SmartModelRouter` (`FREE_MODE` / `BALANCED_MODE` / `QUALITY_MODE`), `EstimateProjectCostAsync` (4 phương án + cảnh báo video), nâng cấp AI Model Center (13 nhóm chức năng) và Flow Assisted Production Handoff (Character Bible + per-scene MP4 import + FFprobe ratio validation).
   - Sửa bug deadlock pipe `RunFfmpegAsync` trong `GoogleEcosystemTests`; `dotnet test` **29/29 PASS**, Debug & Release `--verify-ui` **PASS**, chụp 7 screenshots thật.
+  - Khảo sát phần cứng thực tế phục vụ P1 → phát hành [P1_READINESS.md](P1_READINESS.md) (không tải weights hay cài môi trường P1).
 - **Còn thiếu để chuyển DONE**:
-  - Chạy live các stage `FREE_QUOTA` (`Gemini 3.8 Flash` / `3.1 Flash-Lite`, `Gemini 3.8 Flash TTS`, `Cloudflare FLUX.1 Schnell`) khi người dùng nhập key vào app.
-  - Chạy live AI Video Generation (hoặc xác nhận phạm vi R1/P0 khi chưa có key/ngân sách trả phí) và xác nhận UAT của người dùng.
-- **Evidence**: `dotnet test` (29/29 PASS), `tmp/ult017-dbg-verify.json`, `tmp/ult017-rel-verify.json`, `tmp/screenshots/*.png`, [05_TESTING.md](SDLC/05_TESTING.md), [PROVIDERS.md](PROVIDERS.md), [GOOGLE_MODEL_MATRIX.md](GOOGLE_MODEL_MATRIX.md).
+  - Chạy live các stage `FREE_QUOTA` (`Gemini 3.8 Flash` / `3.1 Flash-Lite`, `Gemini 3.8 Flash TTS`, `Cloudflare FLUX.1 Schnell`) + Google Account Discovery thật khi người dùng nhập key vào app.
+  - Sản xuất Demo `Hài Chó Quê` thành phẩm MP4 (sử dụng Google Flow Handoff / clip thật + FFprobe check), chạy live AI Video (nếu có quyền/ngân sách) và xác nhận UAT của người dùng.
+- **Evidence**: `dotnet test` (29/29 PASS), `tmp/ult017-dbg-verify.json`, `tmp/ult017-rel-verify.json`, `tmp/screenshots/*.png`, [P1_READINESS.md](P1_READINESS.md), [05_TESTING.md](SDLC/05_TESTING.md), [PROVIDERS.md](PROVIDERS.md), [GOOGLE_MODEL_MATRIX.md](GOOGLE_MODEL_MATRIX.md).

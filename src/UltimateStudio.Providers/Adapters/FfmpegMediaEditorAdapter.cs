@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -11,9 +12,31 @@ namespace UltimateStudio.Providers.Adapters;
 /// Local FFmpeg & FFprobe adapter: phát hiện tự động/thủ công, kiểm tra encoder,
 /// probe media, cắt clip, ghép nhiều clip, trộn voice + nhạc nền, burn-in SRT và xuất MP4 H.264/AAC.
 /// </summary>
-public sealed class FfmpegMediaEditorAdapter : IMediaEditorAdapter
+public sealed class FfmpegMediaEditorAdapter : IMediaEditorAdapter, IDisposable
 {
+    private readonly SemaphoreSlim _renderSemaphore = new(1, 1);
+    private readonly ConcurrentDictionary<int, Process> _activeProcesses = new();
     private string? _customFfmpegPath;
+
+    public void Dispose()
+    {
+        foreach (var kv in _activeProcesses)
+        {
+            try
+            {
+                if (!kv.Value.HasExited)
+                {
+                    kv.Value.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // Best effort on shutdown.
+            }
+        }
+
+        _renderSemaphore.Dispose();
+    }
 
     public FfmpegMediaEditorAdapter(string? explicitExecutablePath = null)
     {
@@ -215,6 +238,7 @@ public sealed class FfmpegMediaEditorAdapter : IMediaEditorAdapter
         var tempDir = Path.Combine(outDir ?? Path.GetTempPath(), ".ffmpeg_work_" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(tempDir);
 
+        await _renderSemaphore.WaitAsync(ct);
         try
         {
             // Normalize each clip to uniform H.264 yuv420p if concatenating multiple clips or resizing.
@@ -386,11 +410,19 @@ public sealed class FfmpegMediaEditorAdapter : IMediaEditorAdapter
         }
         finally
         {
+            _renderSemaphore.Release();
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 
-    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunProcessAsync(string exe, string args, CancellationToken ct)
+    private Task<(int ExitCode, string StdOut, string StdErr)> RunProcessAsync(string exe, string args, CancellationToken ct)
+        => RunProcessCoreAsync(exe, args, _activeProcesses, ct);
+
+    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunProcessCoreAsync(
+        string exe,
+        string args,
+        ConcurrentDictionary<int, Process> activeProcesses,
+        CancellationToken ct)
     {
         using var proc = new Process
         {
@@ -406,9 +438,50 @@ public sealed class FfmpegMediaEditorAdapter : IMediaEditorAdapter
         };
 
         proc.Start();
-        var stdOutTask = proc.StandardOutput.ReadToEndAsync(ct);
-        var stdErrTask = proc.StandardError.ReadToEndAsync(ct);
-        await proc.WaitForExitAsync(ct);
-        return (proc.ExitCode, await stdOutTask, await stdErrTask);
+        activeProcesses[proc.Id] = proc;
+        using var reg = ct.Register(() =>
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch { }
+        });
+
+        try
+        {
+            var stdOutTask = proc.StandardOutput.ReadToEndAsync(ct);
+            var stdErrTask = ReadTailLinesAsync(proc.StandardError, 200, ct);
+            await proc.WaitForExitAsync(ct);
+            return (proc.ExitCode, await stdOutTask, await stdErrTask);
+        }
+        finally
+        {
+            activeProcesses.TryRemove(proc.Id, out _);
+        }
+    }
+
+    private static async Task<string> ReadTailLinesAsync(StreamReader reader, int maxLines, CancellationToken ct)
+    {
+        var tail = new Queue<string>(maxLines + 1);
+        while (!ct.IsCancellationRequested)
+        {
+            var line = await reader.ReadLineAsync(ct);
+            if (line is null)
+            {
+                break;
+            }
+
+            tail.Enqueue(line);
+            if (tail.Count > maxLines)
+            {
+                tail.Dequeue();
+            }
+        }
+
+        return string.Join(Environment.NewLine, tail);
     }
 }

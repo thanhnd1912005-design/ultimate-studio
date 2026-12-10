@@ -17,7 +17,8 @@
 | UT-28 | `SmartCreditEstimator_AndThreeGoogleChannels_WorkIndependentlyWithoutArbitraryConversion` | Policy / Storage | **PASS** | Lưu 3 kênh Google độc lập, bền vững `RoutingMode`, ước tính 4 phương án chi phí tách đơn vị |
 | UT-29 | `FlowHandoffBundle_AndPerSceneMp4Import_DetectsRatioMismatchAndSupportsRegen` | **REAL Local FFprobe** | **PASS** | Gom Character Bible + 6 cảnh, phát hiện sai tỉ lệ 16:9→9:16 qua `ffprobe`, ghi đè riêng từng cảnh |
 | UI-P0-DBG | `UltimateStudio.exe --verify-ui` (Debug) | Desktop UI thực tế | **PASS** | `tmp/ult017-dbg-verify.json` (`ffmpegAvailable: true`, `ffprobeAvailable: true`) |
-| UI-P0-REL | `release/p0-ai-integration/UltimateStudio.exe --verify-ui` (Release `0.2.2-p0`) | Release UI + Screenshots | **PASS** | `tmp/ult017-rel-verify.json`, 7 ảnh `tmp/screenshots/*.png` |
+| UI-P0-REL | `release/p0-ai-integration/UltimateStudio.exe --verify-ui` (Release `0.2.3-p0`) | Release UI | **PASS** | `tmp/ult017-rel-verify.json`, Peak `576.2 MB WS / 328.2 MB Priv`, 7 ảnh `tmp/screenshots/*.png` |
+| PERF-017 | `--benchmark` + đo idle `65s` / hệ thống (`0.2.3-p0`) | Performance & Memory | **PASS** | [PERFORMANCE_AUDIT.md](../PERFORMANCE_AUDIT.md): Idle `194.5 MB WS`, 30 switches `GC Heap = 3.4 MB`, `0` residuals |
 | LIVE-FREE-AI | Chạy live Google Account Discovery, `Gemini 3.8 Flash`, `Gemini 3.8 Flash TTS`, `Cloudflare FLUX.1 Schnell` | Live Cloud API (`$0`) | **NOT_RUN_LIVE (UNCONFIGURED)** | Thiếu API key người dùng nhập trong DPAPI store (`studio.db` chưa có tài khoản) |
 | LIVE-VIDEO-AI | Chạy live AI Video (`Gemini Omni` / `MiniMax` / `Vertex Veo` / `Kling`) | Live Cloud API (Paid) | **BLOCKED / NOT_RUN_LIVE** | Ngân sách = `0 USD` và chưa có API key trả phí |
 | HW-P1-SURVEY | Khảo sát phần cứng CPU/GPU/VRAM/RAM/Disk D/CUDA/Python phục vụ `ULT-018` | System Probe (`REAL`) | **PASS** | Đã ghi đầy đủ vào [P1_READINESS.md](../P1_READINESS.md); không tải weights P1 |

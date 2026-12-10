@@ -6,6 +6,9 @@
   let selectedLastFramePath = null;
   let selectedJobId = null;
   let currentHandoffBundle = null;
+  let activeViewId = 'video-pro';
+  const MAX_LIST_ITEMS = 40;
+  const dirtyViews = new Set(['overview', 'projects', 'model-center', 'ai-director', 'image-studio', 'video-pro', 'voice-studio', 'auto-editor', 'accounts', 'settings']);
 
   function sendIpc(action, payload = {}) {
     return new Promise((resolve, reject) => {
@@ -39,7 +42,65 @@
     showToast._timer = setTimeout(() => el.classList.add('hidden'), 4200);
   }
 
+  function unloadMediaElement(el, isImg = false) {
+    if (!el) return;
+    if (!isImg && typeof el.pause === 'function') {
+      try { el.pause(); } catch {}
+    }
+    if (el.hasAttribute('src')) {
+      el.removeAttribute('src');
+      if (!isImg && typeof el.load === 'function') {
+        try { el.load(); } catch {}
+      }
+    }
+  }
+
+  function releaseInactiveMedia(exceptViewId) {
+    if (exceptViewId !== 'video-pro') unloadMediaElement(document.getElementById('preview-player'));
+    if (exceptViewId !== 'auto-editor') unloadMediaElement(document.getElementById('editor-preview-player'));
+    if (exceptViewId !== 'voice-studio') unloadMediaElement(document.getElementById('audio-preview-player'));
+    if (exceptViewId !== 'image-studio') unloadMediaElement(document.getElementById('img-preview'), true);
+  }
+
+  function renderViewIfNeeded(viewId, force = false) {
+    if (!state) return;
+    if (!force && !dirtyViews.has(viewId)) return;
+    dirtyViews.delete(viewId);
+
+    switch (viewId) {
+      case 'overview':
+      case 'projects':
+      case 'settings':
+        renderProjectsAndOverview();
+        break;
+      case 'model-center':
+        renderModelCenter();
+        break;
+      case 'ai-director':
+        renderAiDirector();
+        break;
+      case 'image-studio':
+        renderImageStudio();
+        break;
+      case 'voice-studio':
+        renderVoiceStudio();
+        break;
+      case 'auto-editor':
+        renderAutoEditor();
+        break;
+      case 'accounts':
+        renderAccountsAndBudget();
+        break;
+      case 'video-pro':
+        refreshModelAndAccountSelectors();
+        renderJobs();
+        break;
+    }
+  }
+
   function setActiveView(viewId) {
+    activeViewId = viewId;
+    releaseInactiveMedia(viewId);
     document.querySelectorAll('.nav-item').forEach((b) => {
       b.classList.toggle('active', b.dataset.view === viewId);
     });
@@ -59,6 +120,7 @@
       'settings': 'Cài đặt & Log hệ thống'
     };
     document.getElementById('view-title').textContent = titles[viewId] || 'Ultimate Studio';
+    renderViewIfNeeded(viewId);
   }
 
   function escapeHtml(str) {
@@ -226,7 +288,7 @@
 
     if (!job || !job.assetId) {
       player.classList.add('hidden');
-      player.removeAttribute('src');
+      unloadMediaElement(player);
       empty.classList.remove('hidden');
       originBadge.textContent = job ? `${job.status}` : 'Chưa chọn clip';
       originBadge.className = 'badge badge-muted';
@@ -271,7 +333,8 @@
       selectedJobId = state.jobs[0].id;
     }
 
-    container.innerHTML = state.jobs.map((j) => {
+    const visibleJobs = state.jobs.slice(0, MAX_LIST_ITEMS);
+    container.innerHTML = visibleJobs.map((j) => {
       const originText = j.originType === 'ApiGenerated' ? 'API' : 'IMPORTED';
       const badgeCls = j.status === 'Completed' ? 'badge-ok' : (j.status === 'Blocked' || j.status === 'Failed' ? 'badge-err' : 'badge-warn');
       const needsReconcile = j.status === 'UnknownSubmission' || j.status === 'Waiting' || j.status === 'Running';
@@ -429,10 +492,11 @@
       emptyEl.classList.add('hidden');
     } else {
       imgEl.classList.add('hidden');
+      unloadMediaElement(imgEl, true);
       emptyEl.classList.remove('hidden');
     }
 
-    document.getElementById('images-list').innerHTML = images.map((a) => `
+    document.getElementById('images-list').innerHTML = images.slice(0, MAX_LIST_ITEMS).map((a) => `
       <div class="list-item">
         <div class="row-between">
           <strong>${a.id}</strong>
@@ -464,10 +528,11 @@
       empty.classList.add('hidden');
     } else {
       player.classList.add('hidden');
+      unloadMediaElement(player);
       empty.classList.remove('hidden');
     }
 
-    document.getElementById('audios-list').innerHTML = audios.map((a) => `
+    document.getElementById('audios-list').innerHTML = audios.slice(0, MAX_LIST_ITEMS).map((a) => `
       <div class="list-item">
         <div class="row-between">
           <strong>${a.id}</strong>
@@ -528,6 +593,7 @@
       empty.classList.add('hidden');
     } else {
       player.classList.add('hidden');
+      unloadMediaElement(player);
       empty.classList.remove('hidden');
     }
 
@@ -649,7 +715,7 @@
 
     const ledgerEl = document.getElementById('ledger-list');
     ledgerEl.innerHTML = state.ledger.length
-      ? state.ledger.map((l) => `
+      ? state.ledger.slice(0, MAX_LIST_ITEMS).map((l) => `
           <div class="list-item">
             <div class="row-between">
               <strong>${l.entryType}</strong>
@@ -698,9 +764,21 @@
     document.getElementById('logs-box').textContent = (state.logs || []).join('\n') || '(Chưa có log)';
   }
 
+  function updateGlobalChromes() {
+    const activeProj = state.projects.find((p) => p.id === state.activeProjectId);
+    document.getElementById('active-project-pill').textContent = `Dự án: ${activeProj ? activeProj.name : '—'}`;
+    document.getElementById('budget-summary-badge').textContent =
+      `Ngân sách: $${Number(state.budget.availableUsd).toFixed(2)} (${state.budget.mode} • ${state.budget.routingMode || 'FreeMode'})`;
+
+    const topSel = document.getElementById('topbar-project-select');
+    topSel.innerHTML = state.projects.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
+    topSel.value = state.activeProjectId;
+  }
+
   function applyState(nextState) {
     state = nextState;
     window.__studioState = state;
+    window.__studioRefresh = () => sendIpc('bootstrap.state').then(applyState);
 
     const vidProvs = getVideoProviders();
     const provSel = document.getElementById('provider-select');
@@ -708,15 +786,10 @@
     provSel.innerHTML = vidProvs.map((p) => `<option value="${p.id}">${escapeHtml(p.displayName)}</option>`).join('');
     if (vidProvs.some((p) => p.id === prevProv)) provSel.value = prevProv;
 
-    renderProjectsAndOverview();
-    renderModelCenter();
-    renderAiDirector();
-    renderImageStudio();
-    renderVoiceStudio();
-    renderAutoEditor();
-    refreshModelAndAccountSelectors();
-    renderJobs();
-    renderAccountsAndBudget();
+    updateGlobalChromes();
+    ['overview', 'projects', 'model-center', 'ai-director', 'image-studio', 'video-pro', 'voice-studio', 'auto-editor', 'accounts', 'settings']
+      .forEach((v) => dirtyViews.add(v));
+    renderViewIfNeeded(activeViewId, true);
   }
 
   // ---- EVENTS ----

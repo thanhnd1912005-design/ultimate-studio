@@ -169,6 +169,8 @@ public sealed class StudioRuntime : IDisposable
 
     public void Dispose()
     {
+        (MediaEditor as IDisposable)?.Dispose();
         HttpClient.Dispose();
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
     }
 }

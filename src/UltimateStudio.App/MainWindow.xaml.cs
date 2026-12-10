@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 
 namespace UltimateStudio.App;
@@ -9,12 +11,17 @@ public partial class MainWindow : Window
 {
     private StudioRuntime? _runtime;
     private IpcDispatcher? _dispatcher;
+    private DispatcherTimer? _idleMemoryTimer;
+    private DateTimeOffset _lastInteractionUtc = DateTimeOffset.UtcNow;
+    private bool _isLowMemoryMode;
 
     public MainWindow()
     {
         InitializeComponent();
         Loaded += MainWindow_Loaded;
         Closed += MainWindow_Closed;
+        StateChanged += MainWindow_StateChanged;
+        Activated += MainWindow_Activated;
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -32,6 +39,18 @@ public partial class MainWindow : Window
             var core = StudioWebView.CoreWebView2;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsScriptEnabled = true;
+            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
+            core.Settings.IsSwipeNavigationEnabled = false;
+            core.Settings.IsPinchZoomEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+#if !DEBUG
+            core.Settings.AreDevToolsEnabled = false;
+#endif
+
+            _idleMemoryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+            _idleMemoryTimer.Tick += IdleMemoryTimer_Tick;
+            _idleMemoryTimer.Start();
 
             var wwwroot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
             core.SetVirtualHostNameToFolderMapping(
@@ -63,6 +82,8 @@ public partial class MainWindow : Window
                     return;
                 }
 
+                _lastInteractionUtc = DateTimeOffset.UtcNow;
+                SetWebViewMemoryLevel(CoreWebView2MemoryUsageTargetLevel.Normal);
                 var responseJson = await _dispatcher.DispatchAsync(args.WebMessageAsJson);
                 core.PostWebMessageAsJson(responseJson);
             };
@@ -72,6 +93,15 @@ public partial class MainWindow : Window
                 _runtime.Logger.Info($"NavigationCompleted: IsSuccess={args.IsSuccess}, Status={args.WebErrorStatus}");
                 if (!args.IsSuccess)
                 {
+                    return;
+                }
+
+                var benchArg = Environment.GetCommandLineArgs()
+                    .FirstOrDefault(a => a.StartsWith("--benchmark=", StringComparison.OrdinalIgnoreCase));
+                if (benchArg is not null)
+                {
+                    var benchPath = benchArg["--benchmark=".Length..].Trim('"');
+                    await RunBenchmarkAsync(core, benchPath);
                     return;
                 }
 
@@ -207,11 +237,15 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(screenshotsDir))
             {
                 Directory.CreateDirectory(screenshotsDir);
-                var viewsToCapture = new[] { "video-pro", "model-center", "ai-director", "image-studio", "voice-studio", "auto-editor", "accounts" };
-                foreach (var view in viewsToCapture)
+            }
+
+            var viewsToCapture = new[] { "video-pro", "model-center", "ai-director", "image-studio", "voice-studio", "auto-editor", "accounts" };
+            foreach (var view in viewsToCapture)
+            {
+                await core.ExecuteScriptAsync($"document.querySelector('.nav-item[data-view=\"{view}\"]')?.click();");
+                await Task.Delay(250);
+                if (!string.IsNullOrWhiteSpace(screenshotsDir))
                 {
-                    await core.ExecuteScriptAsync($"document.querySelector('.nav-item[data-view=\"{view}\"]')?.click();");
-                    await Task.Delay(250);
                     var shotPath = Path.Combine(screenshotsDir, $"{view}.png");
                     await using var fs = File.Create(shotPath);
                     await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, fs);
@@ -268,8 +302,186 @@ public partial class MainWindow : Window
         }
     }
 
+    private void MainWindow_StateChanged(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Minimized)
+        {
+            SetWebViewMemoryLevel(CoreWebView2MemoryUsageTargetLevel.Low);
+        }
+        else
+        {
+            _lastInteractionUtc = DateTimeOffset.UtcNow;
+            SetWebViewMemoryLevel(CoreWebView2MemoryUsageTargetLevel.Normal);
+        }
+    }
+
+    private void MainWindow_Activated(object? sender, EventArgs e)
+    {
+        _lastInteractionUtc = DateTimeOffset.UtcNow;
+        SetWebViewMemoryLevel(CoreWebView2MemoryUsageTargetLevel.Normal);
+    }
+
+    private void IdleMemoryTimer_Tick(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Minimized ||
+            DateTimeOffset.UtcNow - _lastInteractionUtc >= TimeSpan.FromSeconds(45))
+        {
+            if (!_isLowMemoryMode)
+            {
+                SetWebViewMemoryLevel(CoreWebView2MemoryUsageTargetLevel.Low);
+                GC.Collect(1, GCCollectionMode.Optimized, blocking: false);
+            }
+        }
+    }
+
+    private void SetWebViewMemoryLevel(CoreWebView2MemoryUsageTargetLevel level)
+    {
+        try
+        {
+            var core = StudioWebView?.CoreWebView2;
+            if (core is null)
+            {
+                return;
+            }
+
+            var wantLow = level == CoreWebView2MemoryUsageTargetLevel.Low;
+            if (_isLowMemoryMode != wantLow)
+            {
+                core.MemoryUsageTargetLevel = level;
+                _isLowMemoryMode = wantLow;
+            }
+        }
+        catch
+        {
+            // Control already disposing.
+        }
+    }
+
+    private async Task RunBenchmarkAsync(CoreWebView2 core, string reportPath)
+    {
+        try
+        {
+            for (var i = 0; i < 30; i++)
+            {
+                await Task.Delay(150);
+                var readyRaw = await core.ExecuteScriptAsync("JSON.stringify({ ready: !!window.__studioState })");
+                if (readyRaw.Contains("true", StringComparison.OrdinalIgnoreCase)) break;
+            }
+
+            var results = new Dictionary<string, object?>();
+            results["startup"] = CaptureSelfProcessSnapshot();
+
+            // 1. Open 6-scene Comedy Demo
+            await core.ExecuteScriptAsync("""
+                (() => {
+                  document.querySelector('.nav-item[data-view="projects"]').click();
+                  document.getElementById('btn-create-comedy-demo').click();
+                })()
+                """);
+            await Task.Delay(450);
+            results["afterOpen6SceneDemo"] = CaptureSelfProcessSnapshot();
+
+            // 2. Repeatedly cycle across all 10 views (30 switches)
+            var allViews = new[] { "overview", "projects", "model-center", "ai-director", "image-studio", "video-pro", "voice-studio", "auto-editor", "accounts", "settings" };
+            for (var cycle = 0; cycle < 3; cycle++)
+            {
+                foreach (var v in allViews)
+                {
+                    await core.ExecuteScriptAsync($"document.querySelector('.nav-item[data-view=\"{v}\"]')?.click();");
+                    await Task.Delay(60);
+                }
+            }
+            results["after30ViewSwitches"] = CaptureSelfProcessSnapshot();
+
+            // 3. Synthetic FFmpeg 6-clip media preview + real H.264/AAC export + release check
+            var status = _runtime is not null ? await _runtime.MediaEditor.GetToolStatusAsync() : null;
+            if (status is { FfmpegAvailable: true } && _runtime is not null)
+            {
+                var synthDir = Path.Combine(_runtime.DataRoot, "bench_synth");
+                Directory.CreateDirectory(synthDir);
+                var clip1 = Path.Combine(synthDir, "c1.mp4");
+                var clip2 = Path.Combine(synthDir, "c2.mp4");
+                var wav1 = Path.Combine(synthDir, "v1.wav");
+                await RunBenchProcessAsync(status.FfmpegPath!, $"-y -f lavfi -i testsrc=duration=3:size=720x1280:rate=24 -c:v libx264 -pix_fmt yuv420p \"{clip1}\"");
+                await RunBenchProcessAsync(status.FfmpegPath!, $"-y -f lavfi -i color=c=blue:size=720x1280:duration=3:rate=24 -c:v libx264 -pix_fmt yuv420p \"{clip2}\"");
+                await RunBenchProcessAsync(status.FfmpegPath!, $"-y -f lavfi -i sine=frequency=440:duration=4 -ar 24000 -ac 1 \"{wav1}\"");
+
+                var (_, v1) = await _runtime.ProductionEngine.ImportRealVideoAsync("proj-demo-cho-que", clip1, Core.Models.OriginType.ImportedHandoff, "bench 1");
+                var (_, v2) = await _runtime.ProductionEngine.ImportRealVideoAsync("proj-demo-cho-que", clip2, Core.Models.OriginType.ImportedHandoff, "bench 2");
+                var aud = new Core.Models.AssetRecord("ast-b-aud", "proj-demo-cho-que", null, Core.Models.OriginType.ImportedLocal, "v1.wav", wav1, "sha", new FileInfo(wav1).Length, "audio/wav", "{}", DateTimeOffset.UtcNow);
+                await _runtime.Repository.SaveAssetAsync(aud);
+
+                await core.ExecuteScriptAsync("document.querySelector('.nav-item[data-view=\"auto-editor\"]').click();");
+                await Task.Delay(250);
+                var exportResult = await _runtime.ProductionEngine.RunAutoEditStageAsync(new Core.Models.MediaEditRequest(
+                    "proj-demo-cho-que", [v1.Id, v2.Id], [aud.Id], "bench_out.mp4", null, null, 1.0, 0.2, 720, 1280));
+                results["ffmpegExportSuccess"] = exportResult.Success;
+                results["duringOrAfterFfmpegExport"] = CaptureSelfProcessSnapshot();
+
+                await core.ExecuteScriptAsync("window.__studioRefresh && window.__studioRefresh();");
+                await Task.Delay(400);
+                results["afterMediaPreviewLoad"] = CaptureSelfProcessSnapshot();
+
+                // Switch away to trigger media release + low memory trim
+                await core.ExecuteScriptAsync("document.querySelector('.nav-item[data-view=\"overview\"]').click();");
+                SetWebViewMemoryLevel(CoreWebView2MemoryUsageTargetLevel.Low);
+                await Task.Delay(500);
+                results["afterReleaseAndTrim"] = CaptureSelfProcessSnapshot();
+            }
+
+            var outDir = Path.GetDirectoryName(reportPath);
+            if (!string.IsNullOrWhiteSpace(outDir)) Directory.CreateDirectory(outDir);
+            await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        finally
+        {
+            Dispatcher.Invoke(Close);
+        }
+    }
+
+    private static object CaptureSelfProcessSnapshot()
+    {
+        var self = Process.GetCurrentProcess();
+        self.Refresh();
+        return new
+        {
+            pid = self.Id,
+            appWsMB = Math.Round(self.WorkingSet64 / 1048576.0, 1),
+            appPrivMB = Math.Round(self.PrivateMemorySize64 / 1048576.0, 1),
+            gcHeapMB = Math.Round(GC.GetTotalMemory(false) / 1048576.0, 1)
+        };
+    }
+
+    private static async Task RunBenchProcessAsync(string exe, string args)
+    {
+        using var proc = Process.Start(new ProcessStartInfo
+        {
+            FileName = exe,
+            Arguments = args,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        })!;
+        var o = proc.StandardOutput.ReadToEndAsync();
+        var e = proc.StandardError.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        _ = await o;
+        _ = await e;
+    }
+
     private void MainWindow_Closed(object? sender, EventArgs e)
     {
+        if (_idleMemoryTimer is not null)
+        {
+            _idleMemoryTimer.Stop();
+            _idleMemoryTimer.Tick -= IdleMemoryTimer_Tick;
+            _idleMemoryTimer = null;
+        }
+        StateChanged -= MainWindow_StateChanged;
+        Activated -= MainWindow_Activated;
+
+        try { StudioWebView?.Dispose(); } catch { }
         _runtime?.Dispose();
     }
 }

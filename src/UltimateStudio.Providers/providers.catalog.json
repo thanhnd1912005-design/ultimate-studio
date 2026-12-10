@@ -1,0 +1,175 @@
+{
+  "catalogVersion": "2026.12.10",
+  "providers": [
+    {
+      "id": "gemini_omni",
+      "displayName": "Gemini Developer API (Omni)",
+      "adapterKind": "gemini_omni",
+      "integrationMode": "DirectApi",
+      "baseUrl": "https://generativelanguage.googleapis.com",
+      "isEnabled": true,
+      "models": [
+        {
+          "id": "gemini-omni-1.2-flash",
+          "displayName": "Gemini Omni 1.2 Flash",
+          "supportsT2V": true,
+          "supportsI2V": true,
+          "supportedDurationsSec": [4, 6, 8, 10, 15],
+          "supportedRatios": ["16:9", "9:16"],
+          "supportedResolutions": ["720p"],
+          "supportsAudio": true,
+          "pricingUnit": "USD",
+          "estimatedUnitPrice": 0.10,
+          "quotaScope": "Paid Tier RPM/TPM (không có Free Tier cho video)",
+          "lastVerified": "2026-12-10",
+          "docUrl": "https://ai.google.dev/pricing"
+        }
+      ]
+    },
+    {
+      "id": "minimax_hailuo",
+      "displayName": "MiniMax Hailuo API",
+      "adapterKind": "minimax_hailuo",
+      "integrationMode": "DirectApi",
+      "baseUrl": "https://api.minimax.io",
+      "isEnabled": true,
+      "models": [
+        {
+          "id": "MiniMax-H3-Highspeed",
+          "displayName": "MiniMax H3 Highspeed",
+          "supportsT2V": true,
+          "supportsI2V": true,
+          "supportedDurationsSec": [4, 6, 8, 10, 15],
+          "supportedRatios": ["16:9", "9:16", "1:1"],
+          "supportedResolutions": ["768p"],
+          "supportsAudio": true,
+          "pricingUnit": "USD",
+          "estimatedUnitPrice": 0.06,
+          "quotaScope": "Pay-As-You-Go wallet",
+          "lastVerified": "2026-12-10",
+          "docUrl": "https://platform.minimax.io"
+        },
+        {
+          "id": "MiniMax-H3",
+          "displayName": "MiniMax H3 (Flagship)",
+          "supportsT2V": true,
+          "supportsI2V": true,
+          "supportedDurationsSec": [4, 6, 8, 10, 15],
+          "supportedRatios": ["16:9", "9:16", "1:1"],
+          "supportedResolutions": ["768p", "2K"],
+          "supportsAudio": true,
+          "pricingUnit": "USD",
+          "estimatedUnitPrice": 0.08,
+          "quotaScope": "Pay-As-You-Go wallet",
+          "lastVerified": "2026-12-10",
+          "docUrl": "https://platform.minimax.io"
+        }
+      ]
+    },
+    {
+      "id": "vertex_veo",
+      "displayName": "Google Cloud Vertex AI (Veo 3.1)",
+      "adapterKind": "vertex_veo",
+      "integrationMode": "DirectApi",
+      "baseUrl": "https://us-central1-aiplatform.googleapis.com",
+      "isEnabled": true,
+      "models": [
+        {
+          "id": "veo-3.1-lite-generate-preview",
+          "displayName": "Veo 3.1 Lite",
+          "supportsT2V": true,
+          "supportsI2V": true,
+          "supportedDurationsSec": [4, 6, 8],
+          "supportedRatios": ["16:9", "9:16"],
+          "supportedResolutions": ["720p", "1080p"],
+          "supportsAudio": true,
+          "pricingUnit": "USD",
+          "estimatedUnitPrice": 0.05,
+          "quotaScope": "GCP Project Regional Quota (us-central1)",
+          "lastVerified": "2026-12-10",
+          "docUrl": "https://cloud.google.com/gemini-enterprise-agent-platform/pricing"
+        },
+        {
+          "id": "veo-3.1-fast-generate-preview",
+          "displayName": "Veo 3.1 Fast",
+          "supportsT2V": true,
+          "supportsI2V": true,
+          "supportedDurationsSec": [4, 6, 8],
+          "supportedRatios": ["16:9", "9:16"],
+          "supportedResolutions": ["720p", "1080p", "4K"],
+          "supportsAudio": true,
+          "pricingUnit": "USD",
+          "estimatedUnitPrice": 0.10,
+          "quotaScope": "GCP Project Regional Quota (us-central1)",
+          "lastVerified": "2026-12-10",
+          "docUrl": "https://cloud.google.com/gemini-enterprise-agent-platform/pricing"
+        },
+        {
+          "id": "veo-3.1-generate-001",
+          "displayName": "Veo 3.1 Standard (GA)",
+          "supportsT2V": true,
+          "supportsI2V": true,
+          "supportedDurationsSec": [4, 6, 8],
+          "supportedRatios": ["16:9", "9:16"],
+          "supportedResolutions": ["720p", "1080p", "4K"],
+          "supportsAudio": true,
+          "pricingUnit": "USD",
+          "estimatedUnitPrice": 0.40,
+          "quotaScope": "GCP Project Regional Quota (us-central1)",
+          "lastVerified": "2026-12-10",
+          "docUrl": "https://cloud.google.com/gemini-enterprise-agent-platform/docs/reference/veo"
+        }
+      ]
+    },
+    {
+      "id": "kling_ai",
+      "displayName": "Kling AI Developer API",
+      "adapterKind": "kling_ai",
+      "integrationMode": "DirectApi",
+      "baseUrl": "https://api.klingai.com",
+      "isEnabled": true,
+      "models": [
+        {
+          "id": "kling-v2-5",
+          "displayName": "Kling 2.5",
+          "supportsT2V": true,
+          "supportsI2V": true,
+          "supportedDurationsSec": [5, 10],
+          "supportedRatios": ["16:9", "9:16", "1:1"],
+          "supportedResolutions": ["720p", "1080p"],
+          "supportsAudio": false,
+          "pricingUnit": "UNKNOWN",
+          "estimatedUnitPrice": null,
+          "quotaScope": "Prepaid API Resource Pack",
+          "lastVerified": "2026-12-10",
+          "docUrl": "https://kling.ai/dev"
+        }
+      ]
+    },
+    {
+      "id": "google_flow_handoff",
+      "displayName": "Google Flow (Dự phòng Handoff + Import)",
+      "adapterKind": "google_flow_handoff",
+      "integrationMode": "HandoffOnly",
+      "baseUrl": "https://labs.google/fx/tools/flow",
+      "isEnabled": true,
+      "models": [
+        {
+          "id": "google-flow-web",
+          "displayName": "Flow Web Studio (Tự tạo thủ công)",
+          "supportsT2V": true,
+          "supportsI2V": true,
+          "supportedDurationsSec": [4, 6, 8],
+          "supportedRatios": ["16:9", "9:16"],
+          "supportedResolutions": ["720p", "1080p"],
+          "supportsAudio": true,
+          "pricingUnit": "FLOW_CREDITS",
+          "estimatedUnitPrice": null,
+          "quotaScope": "50 daily / AI Plus / Pro / Ultra subscription (không có public API)",
+          "lastVerified": "2026-12-10",
+          "docUrl": "https://labs.google/fx"
+        }
+      ]
+    }
+  ]
+}

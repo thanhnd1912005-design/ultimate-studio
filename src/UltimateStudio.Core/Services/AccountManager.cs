@@ -1,0 +1,137 @@
+using UltimateStudio.Core.Contracts;
+using UltimateStudio.Core.Models;
+
+namespace UltimateStudio.Core.Services;
+
+public sealed class AccountManager : IAccountManager
+{
+    private readonly IStudioRepository _repo;
+    private readonly ISecretStore _secrets;
+    private readonly IProviderRegistry _registry;
+
+    public AccountManager(IStudioRepository repo, ISecretStore secrets, IProviderRegistry registry)
+    {
+        _repo = repo;
+        _secrets = secrets;
+        _registry = registry;
+    }
+
+    public async Task<IReadOnlyList<AccountReference>> ListAccountsAsync(string? providerId = null, CancellationToken ct = default)
+    {
+        var accounts = await _repo.ListAccountsAsync(providerId, ct);
+        var updated = new List<AccountReference>(accounts.Count);
+        foreach (var account in accounts)
+        {
+            var provider = _registry.FindProvider(account.ProviderId);
+            if (provider?.IntegrationMode == IntegrationMode.HandoffOnly)
+            {
+                updated.Add(account);
+                continue;
+            }
+
+            var hasSecret = !string.IsNullOrWhiteSpace(account.SecretRef) && await _secrets.ExistsAsync(account.SecretRef, ct);
+            var effectiveStatus = account.Status == AccountStatus.Disabled
+                ? AccountStatus.Disabled
+                : (hasSecret ? (account.Status == AccountStatus.NoSecret ? AccountStatus.Ready : account.Status) : AccountStatus.NoSecret);
+            updated.Add(account with { Status = effectiveStatus });
+        }
+
+        return updated;
+    }
+
+    public async Task<AccountReference?> GetAccountAsync(string accountId, CancellationToken ct = default)
+    {
+        var account = await _repo.GetAccountAsync(accountId, ct);
+        if (account is null)
+        {
+            return null;
+        }
+
+        var provider = _registry.FindProvider(account.ProviderId);
+        if (provider?.IntegrationMode == IntegrationMode.HandoffOnly)
+        {
+            return account;
+        }
+
+        var hasSecret = !string.IsNullOrWhiteSpace(account.SecretRef) && await _secrets.ExistsAsync(account.SecretRef, ct);
+        var effectiveStatus = account.Status == AccountStatus.Disabled
+            ? AccountStatus.Disabled
+            : (hasSecret ? (account.Status == AccountStatus.NoSecret ? AccountStatus.Ready : account.Status) : AccountStatus.NoSecret);
+        return account with { Status = effectiveStatus };
+    }
+
+    public async Task<AccountReference> AddOrUpdateAccountAsync(
+        string? accountId,
+        string providerId,
+        string label,
+        string authType,
+        string? rawSecret,
+        string scopeNote,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(label))
+        {
+            throw new ArgumentException("Tên tài khoản không được để trống.", nameof(label));
+        }
+
+        var provider = _registry.FindProvider(providerId)
+            ?? throw new InvalidOperationException($"Provider '{providerId}' không tồn tại trong registry.");
+
+        var id = string.IsNullOrWhiteSpace(accountId) ? $"acc-{Guid.NewGuid():N}"[..16] : accountId.Trim();
+        var existing = await _repo.GetAccountAsync(id, ct);
+        var secretRef = existing?.SecretRef;
+        if (string.IsNullOrWhiteSpace(secretRef))
+        {
+            secretRef = $"dpapi:{id}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawSecret))
+        {
+            await _secrets.SaveSecretAsync(secretRef, rawSecret.Trim(), ct);
+        }
+
+        var hasSecret = provider.IntegrationMode == IntegrationMode.HandoffOnly || await _secrets.ExistsAsync(secretRef, ct);
+        var status = hasSecret ? AccountStatus.Ready : AccountStatus.NoSecret;
+        var now = DateTimeOffset.UtcNow;
+        var record = new AccountReference(
+            Id: id,
+            ProviderId: providerId,
+            Label: label.Trim(),
+            AuthType: authType.Trim(),
+            SecretRef: secretRef,
+            Status: status,
+            ScopeNote: scopeNote.Trim(),
+            CreatedAt: existing?.CreatedAt ?? now,
+            UpdatedAt: now);
+
+        await _repo.SaveAccountAsync(record, ct);
+        return record;
+    }
+
+    public async Task DeleteAccountAsync(string accountId, CancellationToken ct = default)
+    {
+        var existing = await _repo.GetAccountAsync(accountId, ct);
+        if (existing is null)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(existing.SecretRef))
+        {
+            await _secrets.DeleteSecretAsync(existing.SecretRef, ct);
+        }
+
+        await _repo.DeleteAccountAsync(accountId, ct);
+    }
+
+    public async Task<string?> ResolveSecretAsync(string accountId, CancellationToken ct = default)
+    {
+        var account = await _repo.GetAccountAsync(accountId, ct);
+        if (account is null || string.IsNullOrWhiteSpace(account.SecretRef))
+        {
+            return null;
+        }
+
+        return await _secrets.GetSecretAsync(account.SecretRef, ct);
+    }
+}

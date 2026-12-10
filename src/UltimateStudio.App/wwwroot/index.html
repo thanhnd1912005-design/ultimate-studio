@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ultimate Studio — Video AI Desktop (MVP R1)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">US</div>
+        <div>
+          <div class="brand-title">Ultimate Studio</div>
+          <div class="brand-sub">Cloud-First • MVP R1</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item" data-view="overview">Tổng quan</button>
+        <button class="nav-item" data-view="projects">Dự án</button>
+        <button class="nav-item active" data-view="video-pro">Video PRO</button>
+        <button class="nav-item" data-view="accounts">Tài khoản &amp; Credit</button>
+        <button class="nav-item" data-view="settings">Cài đặt</button>
+
+        <div class="nav-divider">Roadmap R2+ (Chưa khả dụng)</div>
+        <button class="nav-item disabled" disabled title="Mở khóa ở R2">AI Director <span class="tag-r2">R2</span></button>
+        <button class="nav-item disabled" disabled title="Mở khóa ở R2">Nhân vật <span class="tag-r2">R2</span></button>
+        <button class="nav-item disabled" disabled title="Mở khóa ở R2">Tạo ảnh <span class="tag-r2">R2</span></button>
+        <button class="nav-item disabled" disabled title="Mở khóa ở R2">Giọng AI <span class="tag-r2">R2</span></button>
+        <button class="nav-item disabled" disabled title="Mở khóa ở R2">Editor <span class="tag-r2">R2</span></button>
+        <button class="nav-item disabled" disabled title="Mở khóa ở R2">Thư viện <span class="tag-r2">R2</span></button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="active-project-pill" class="pill-info">Dự án: —</div>
+        <div id="budget-summary-badge" class="pill-budget">Ngân sách: $0.00 (FREE)</div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <h1 id="view-title">Video PRO — Lát cắt tạo &amp; nhập clip</h1>
+        <div class="topbar-actions">
+          <select id="topbar-project-select" class="input-compact" aria-label="Chọn dự án"></select>
+          <span id="status-toast" class="toast hidden"></span>
+        </div>
+      </header>
+
+      <!-- VIEW: VIDEO PRO -->
+      <section id="view-video-pro" class="view active">
+        <div class="split-grid">
+          <div class="panel left-panel">
+            <h2>Cấu hình tạo video</h2>
+
+            <label class="field-label" for="provider-select">Nhà cung cấp (Provider)</label>
+            <select id="provider-select" class="input"></select>
+            <div id="provider-mode-badge" class="meta-line"></div>
+
+            <div class="row-2">
+              <div>
+                <label class="field-label" for="model-select">Model</label>
+                <select id="model-select" class="input"></select>
+              </div>
+              <div>
+                <label class="field-label" for="account-select">Tài khoản</label>
+                <select id="account-select" class="input"></select>
+              </div>
+            </div>
+            <div id="model-capability-line" class="meta-line"></div>
+
+            <label class="field-label" for="prompt-input">Prompt mô tả cảnh</label>
+            <textarea id="prompt-input" class="input textarea" rows="4" placeholder="Ví dụ: Hai chú chó quê Việt Nam mặc áo bà ba ngồi uống trà bên hiên nhà gạch cổ, chuyển động tự nhiên..."></textarea>
+
+            <div class="row-3">
+              <div>
+                <label class="field-label" for="duration-select">Thời lượng (s)</label>
+                <select id="duration-select" class="input"></select>
+              </div>
+              <div>
+                <label class="field-label" for="ratio-select">Tỉ lệ</label>
+                <select id="ratio-select" class="input"></select>
+              </div>
+              <div>
+                <label class="field-label" for="resolution-select">Độ phân giải</label>
+                <select id="resolution-select" class="input"></select>
+              </div>
+            </div>
+
+            <div class="row-2 align-center">
+              <label class="checkbox-row">
+                <input type="checkbox" id="audio-checkbox" checked />
+                <span>Tạo kèm âm thanh (nếu model hỗ trợ)</span>
+              </label>
+              <button id="btn-pick-image" type="button" class="btn btn-secondary btn-sm">Ảnh đầu vào (I2V)</button>
+            </div>
+            <div id="image-path-note" class="meta-line hidden"></div>
+
+            <div class="card credit-box">
+              <div class="row-between">
+                <strong>Credit Guard</strong>
+                <span id="estimate-badge" class="badge badge-warn">Ước tính: —</span>
+              </div>
+              <div id="budget-detail-line" class="meta-line"></div>
+              <div id="api-block-reason" class="alert-warn hidden"></div>
+              <button id="btn-submit-api" type="button" class="btn btn-primary full-width">
+                Tạo video qua API
+              </button>
+            </div>
+
+            <div class="card handoff-box">
+              <div class="row-between">
+                <strong>Dự phòng thủ công (Không phải API tự động)</strong>
+                <span class="badge badge-muted">FALLBACK</span>
+              </div>
+              <p class="meta-line">
+                Google Flow không có public API. Dùng luồng này khi chưa có API key/ngân sách:
+                chuẩn bị prompt → mở Flow trên trình duyệt → tự tạo và nhập MP4 thật về dự án.
+              </p>
+              <div class="row-2">
+                <button id="btn-open-flow" type="button" class="btn btn-secondary">Mở Google Flow (Handoff)</button>
+                <button id="btn-import-mp4" type="button" class="btn btn-accent">Nhập file MP4 thật</button>
+              </div>
+              <div id="handoff-checklist" class="handoff-guide hidden"></div>
+            </div>
+          </div>
+
+          <div class="panel right-panel">
+            <div class="card preview-card">
+              <div class="row-between">
+                <h2>Xem trước (Preview)</h2>
+                <div class="row-gap">
+                  <span id="preview-origin-badge" class="badge badge-muted">Chưa chọn clip</span>
+                  <button id="btn-export-mp4" type="button" class="btn btn-secondary btn-sm" disabled>Lưu / Xuất MP4...</button>
+                </div>
+              </div>
+              <div class="video-stage">
+                <video id="preview-player" controls preload="metadata" class="hidden"></video>
+                <div id="preview-empty" class="empty-stage">
+                  Chưa có clip hoàn tất. Hãy tạo qua API (khi đã cấp key &amp; ngân sách) hoặc nhập file MP4 thật.
+                </div>
+              </div>
+              <div id="preview-meta" class="meta-line"></div>
+            </div>
+
+            <div class="card queue-card">
+              <div class="row-between">
+                <h2>Hàng đợi &amp; Lịch sử tác vụ</h2>
+                <button id="btn-refresh-state" type="button" class="btn btn-secondary btn-sm">Làm mới</button>
+              </div>
+              <div id="jobs-list" class="jobs-list"></div>
+              <div id="fallback-box" class="fallback-box hidden"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: ACCOUNTS & CREDIT -->
+      <section id="view-accounts" class="view">
+        <div class="split-grid">
+          <div class="panel">
+            <h2>Thêm / Cập nhật Tài khoản Provider</h2>
+            <p class="meta-line">API key được mã hóa bằng Windows DPAPI (CurrentUser), không lưu vào SQLite hay Git.</p>
+
+            <label class="field-label" for="acc-provider">Provider</label>
+            <select id="acc-provider" class="input"></select>
+
+            <label class="field-label" for="acc-label">Tên gợi nhớ tài khoản</label>
+            <input id="acc-label" class="input" placeholder="Ví dụ: Gemini Paid Key #1" />
+
+            <label class="field-label" for="acc-auth-type">Phương thức xác thực</label>
+            <input id="acc-auth-type" class="input" value="API_KEY" />
+
+            <label class="field-label" for="acc-secret">API Key / Secret (để trống nếu chỉ Handoff)</label>
+            <input id="acc-secret" type="password" class="input" placeholder="Nhập API key hoặc JSON Vertex..." />
+
+            <label class="field-label" for="acc-scope">Ghi chú phạm vi / Project ID</label>
+            <input id="acc-scope" class="input" placeholder="Ví dụ: GCP projectId hoặc gói Pay-As-You-Go" />
+
+            <div class="row-2">
+              <button id="btn-save-account" type="button" class="btn btn-primary">Lưu tài khoản (DPAPI)</button>
+              <button id="btn-check-health" type="button" class="btn btn-secondary">Kiểm tra kết nối</button>
+            </div>
+            <div id="health-result" class="meta-line"></div>
+
+            <h3 class="mt-lg">Danh sách tài khoản đã lưu</h3>
+            <div id="accounts-list" class="list-stack"></div>
+          </div>
+
+          <div class="panel">
+            <h2>Credit Guard &amp; Ngân sách dự án</h2>
+            <label class="field-label" for="budget-mode">Chế độ ngân sách</label>
+            <select id="budget-mode" class="input">
+              <option value="Free">FREE (Giới hạn $0 — Chặn API trả phí)</option>
+              <option value="Economy">ECONOMY (Tiết kiệm credit)</option>
+              <option value="Balanced">BALANCED (Cân bằng)</option>
+              <option value="Quality">QUALITY (Ưu tiên chất lượng trong hạn mức)</option>
+            </select>
+
+            <label class="field-label" for="budget-limit">Hạn mức duyệt cho dự án (USD)</label>
+            <input id="budget-limit" type="number" step="0.10" min="0" class="input" value="0" />
+
+            <label class="checkbox-row mt-sm">
+              <input type="checkbox" id="budget-allow-unknown" />
+              <span>Cho phép chạy model có chi phí UNKNOWN (không khuyến nghị)</span>
+            </label>
+
+            <button id="btn-save-budget" type="button" class="btn btn-primary mt-md">Cập nhật chính sách ngân sách</button>
+
+            <h3 class="mt-lg">Sổ cái ngân sách (Budget Ledger)</h3>
+            <div id="ledger-list" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: PROJECTS -->
+      <section id="view-projects" class="view">
+        <div class="split-grid">
+          <div class="panel">
+            <h2>Tạo dự án mới</h2>
+            <label class="field-label" for="new-project-name">Tên dự án</label>
+            <input id="new-project-name" class="input" placeholder="Ví dụ: Demo hai chú chó quê" />
+            <label class="field-label" for="new-project-desc">Mô tả</label>
+            <textarea id="new-project-desc" class="input textarea" rows="3" placeholder="Ghi chú phạm vi dự án..."></textarea>
+            <button id="btn-create-project" type="button" class="btn btn-primary mt-md">Tạo &amp; Mở dự án</button>
+          </div>
+          <div class="panel">
+            <h2>Danh sách dự án (SQLite bền vững)</h2>
+            <div id="projects-list" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: OVERVIEW -->
+      <section id="view-overview" class="view">
+        <div class="panel">
+          <h2>Tổng quan hệ thống Ultimate Studio (R1)</h2>
+          <div id="overview-cards" class="stats-grid"></div>
+          <div class="card mt-md">
+            <strong>Trạng thái tích hợp trung thực</strong>
+            <ul class="plain-list">
+              <li><strong>API trực tiếp (DirectApi)</strong>: Gemini Omni 1.2 Flash, Vertex AI Veo 3.1, MiniMax Hailuo H3, Kling AI — sẵn sàng gửi khi người dùng thêm API key và duyệt ngân sách &gt; 0.</li>
+              <li><strong>Dự phòng thủ công (HandoffOnly)</strong>: Google Flow — chỉ mở trình duyệt và nhập lại file MP4 thật; không tuyên bố tạo tự động.</li>
+              <li><strong>Chức năng R2+</strong>: AI Director, Character Bible, Tạo ảnh, Giọng AI, Auto Editor FFmpeg đang khóa ở R1.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: SETTINGS -->
+      <section id="view-settings" class="view">
+        <div class="panel">
+          <h2>Cài đặt &amp; Nhật ký hệ thống (đã che bí mật)</h2>
+          <div id="settings-info" class="card"></div>
+          <h3 class="mt-lg">Log gần nhất</h3>
+          <pre id="logs-box" class="logs-pre"></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

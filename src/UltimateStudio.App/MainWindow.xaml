@@ -1,0 +1,15 @@
+<Window x:Class="UltimateStudio.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="Ultimate Studio — MVP R1"
+        Width="1360"
+        Height="860"
+        MinWidth="1040"
+        MinHeight="680"
+        Background="#0B0E14"
+        WindowStartupLocation="CenterScreen">
+    <Grid Background="#0B0E14">
+        <wv2:WebView2 x:Name="StudioWebView" DefaultBackgroundColor="#0B0E14" />
+    </Grid>
+</Window>

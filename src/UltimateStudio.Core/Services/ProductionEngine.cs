@@ -1,0 +1,603 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using UltimateStudio.Core.Contracts;
+using UltimateStudio.Core.Models;
+
+namespace UltimateStudio.Core.Services;
+
+public sealed class ProductionEngine : IProductionEngine
+{
+    private static readonly HashSet<string> AllowedVideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".mov", ".webm"
+    };
+
+    private readonly IStudioRepository _repo;
+    private readonly IProviderRegistry _registry;
+    private readonly IAccountManager _accounts;
+    private readonly ICreditManager _credits;
+    private readonly IFallbackRouter _fallback;
+    private readonly IStudioLogger _logger;
+    private readonly string _assetsRoot;
+
+    public ProductionEngine(
+        IStudioRepository repo,
+        IProviderRegistry registry,
+        IAccountManager accounts,
+        ICreditManager credits,
+        IFallbackRouter fallback,
+        IStudioLogger logger,
+        string assetsRoot)
+    {
+        _repo = repo;
+        _registry = registry;
+        _accounts = accounts;
+        _credits = credits;
+        _fallback = fallback;
+        _logger = logger;
+        _assetsRoot = assetsRoot;
+    }
+
+    public async Task<VideoJob> SubmitDirectJobAsync(VideoGenerationRequest request, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.Prompt))
+        {
+            throw new ArgumentException("Prompt không được để trống.", nameof(request));
+        }
+
+        var provider = _registry.FindProvider(request.ProviderId)
+            ?? throw new InvalidOperationException($"Không tìm thấy provider '{request.ProviderId}'.");
+        if (provider.IntegrationMode != IntegrationMode.DirectApi)
+        {
+            throw new InvalidOperationException($"'{provider.DisplayName}' chỉ hỗ trợ Handoff thủ công, không hỗ trợ gửi job API trực tiếp.");
+        }
+
+        var adapter = _registry.FindAdapter(request.ProviderId)
+            ?? throw new InvalidOperationException($"Adapter cho '{request.ProviderId}' chưa được đăng ký.");
+        var model = _registry.FindModel(request.ProviderId, request.ModelId)
+            ?? throw new InvalidOperationException($"Không tìm thấy model '{request.ModelId}' thuộc '{request.ProviderId}'.");
+
+        if (!string.IsNullOrWhiteSpace(request.InputImagePath) && !model.SupportsI2V)
+        {
+            throw new InvalidOperationException($"Model '{model.DisplayName}' không hỗ trợ ảnh đầu vào (I2V).");
+        }
+
+        var account = await _accounts.GetAccountAsync(request.AccountId, ct)
+            ?? throw new InvalidOperationException("Chưa chọn tài khoản hợp lệ cho provider này.");
+        if (!string.Equals(account.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Tài khoản đã chọn không thuộc provider này.");
+        }
+
+        var secret = await _accounts.ResolveSecretAsync(account.Id, ct);
+        if (string.IsNullOrWhiteSpace(secret))
+        {
+            throw new InvalidOperationException($"Tài khoản '{account.Label}' chưa có API key/credentials trong kho bảo mật.");
+        }
+
+        var estimate = adapter.Estimate(request, model);
+        var now = DateTimeOffset.UtcNow;
+        var jobId = $"job-{Guid.NewGuid():N}"[..16];
+        var idempotencyKey = Guid.NewGuid().ToString("N");
+        var paramsJson = JsonSerializer.Serialize(new
+        {
+            request.DurationSec,
+            request.AspectRatio,
+            request.Resolution,
+            request.IncludeAudio
+        });
+        var fingerprint = ComputeSha256Text($"{request.ProviderId}|{request.ModelId}|{request.Prompt}|{paramsJson}|{request.InputImagePath}");
+
+        // Persist job BEFORE budget reservation and network call.
+        var job = new VideoJob(
+            Id: jobId,
+            ProjectId: request.ProjectId,
+            ProviderId: provider.Id,
+            ModelId: model.Id,
+            AccountId: account.Id,
+            OriginType: OriginType.ApiGenerated,
+            Status: JobStatus.Ready,
+            IdempotencyKey: idempotencyKey,
+            RequestFingerprint: fingerprint,
+            Prompt: request.Prompt.Trim(),
+            InputImagePath: request.InputImagePath,
+            ParamsJson: paramsJson,
+            ProviderJobId: null,
+            EstimatedCost: estimate.Amount,
+            ActualCost: null,
+            CostUnit: estimate.Unit,
+            ErrorCategory: ErrorCategory.None,
+            ErrorMessage: null,
+            AssetId: null,
+            CreatedAt: now,
+            UpdatedAt: now);
+
+        await _repo.SaveJobAsync(job, ct);
+        await SaveCheckpointAsync(job, "PERSISTED_READY", ct);
+
+        var (allowed, blockReason) = await _credits.TryReserveAsync(request.ProjectId, jobId, estimate, ct);
+        if (!allowed)
+        {
+            job = job with
+            {
+                Status = JobStatus.Blocked,
+                ErrorCategory = ErrorCategory.Quota,
+                ErrorMessage = blockReason,
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            await _repo.SaveJobAsync(job, ct);
+            await SaveCheckpointAsync(job, "BLOCKED_BUDGET", ct);
+            return job;
+        }
+
+        var reservedUsd = string.Equals(estimate.Unit, "USD", StringComparison.OrdinalIgnoreCase)
+            ? (estimate.Amount ?? 0m)
+            : 0m;
+
+        job = job with { Status = JobStatus.Queued, UpdatedAt = DateTimeOffset.UtcNow };
+        await _repo.SaveJobAsync(job, ct);
+
+        try
+        {
+            ProviderSubmissionResult submission = new(false, null, JobStatus.Failed, ErrorCategory.Fatal, "Chưa gửi");
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                submission = await adapter.SubmitAsync(request, model, account, secret, idempotencyKey, ct);
+                if (submission.Accepted)
+                {
+                    break;
+                }
+
+                var (shouldRetry, delay) = _fallback.ShouldRetrySameAccount(submission.ErrorCategory, attempt, submission.RetryAfterSeconds);
+                if (!shouldRetry)
+                {
+                    break;
+                }
+
+                job = job with { Status = JobStatus.Retrying, UpdatedAt = DateTimeOffset.UtcNow };
+                await _repo.SaveJobAsync(job, ct);
+                await Task.Delay(delay, ct);
+            }
+
+            if (!submission.Accepted)
+            {
+                if (submission.ErrorCategory == ErrorCategory.UnknownSubmission)
+                {
+                    job = job with
+                    {
+                        Status = JobStatus.UnknownSubmission,
+                        ProviderJobId = submission.ProviderJobId,
+                        ErrorCategory = ErrorCategory.UnknownSubmission,
+                        ErrorMessage = submission.ErrorMessage ?? "Timeout khi gửi job; chưa rõ provider đã nhận hay chưa. Hãy bấm Đối soát trạng thái.",
+                        UpdatedAt = DateTimeOffset.UtcNow
+                    };
+                    await _repo.SaveJobAsync(job, ct);
+                    await SaveCheckpointAsync(job, "UNKNOWN_SUBMISSION", ct);
+                    return job;
+                }
+
+                await _credits.ReleaseReservationAsync(request.ProjectId, jobId, reservedUsd, submission.ErrorCategory.ToString(), ct);
+                job = job with
+                {
+                    Status = submission.ErrorCategory is ErrorCategory.Auth or ErrorCategory.Quota ? JobStatus.Blocked : JobStatus.Failed,
+                    ErrorCategory = submission.ErrorCategory,
+                    ErrorMessage = LogRedactor.Redact(submission.ErrorMessage),
+                    UpdatedAt = DateTimeOffset.UtcNow
+                };
+                await _repo.SaveJobAsync(job, ct);
+                await SaveCheckpointAsync(job, "SUBMIT_FAILED", ct);
+                return job;
+            }
+
+            job = job with
+            {
+                Status = submission.ResultingStatus == JobStatus.Completed ? JobStatus.Running : submission.ResultingStatus,
+                ProviderJobId = submission.ProviderJobId,
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            await _repo.SaveJobAsync(job, ct);
+            await SaveCheckpointAsync(job, "SUBMITTED", ct);
+
+            return await PollAndFinalizeAsync(job, adapter, account, secret, reservedUsd, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            await _credits.ReleaseReservationAsync(request.ProjectId, jobId, reservedUsd, "CANCELLED", CancellationToken.None);
+            job = job with
+            {
+                Status = JobStatus.Cancelled,
+                ErrorCategory = ErrorCategory.None,
+                ErrorMessage = "Đã hủy tác vụ.",
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            await _repo.SaveJobAsync(job, CancellationToken.None);
+            return job;
+        }
+        catch (Exception ex)
+        {
+            _logger.Error($"Lỗi khi gửi job {jobId}: {ex.Message}", ex);
+            job = job with
+            {
+                Status = JobStatus.UnknownSubmission,
+                ErrorCategory = ErrorCategory.UnknownSubmission,
+                ErrorMessage = $"Lỗi kết nối không xác định sau submit: {LogRedactor.Redact(ex.Message)}",
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            await _repo.SaveJobAsync(job, CancellationToken.None);
+            await SaveCheckpointAsync(job, "EXCEPTION_UNKNOWN_SUBMISSION", CancellationToken.None);
+            return job;
+        }
+    }
+
+    public async Task<VideoJob> ReconcileJobAsync(string jobId, CancellationToken ct = default)
+    {
+        var job = await _repo.GetJobAsync(jobId, ct)
+            ?? throw new InvalidOperationException($"Không tìm thấy job '{jobId}'.");
+        if (string.IsNullOrWhiteSpace(job.ProviderJobId) || string.IsNullOrWhiteSpace(job.AccountId))
+        {
+            job = job with
+            {
+                Status = JobStatus.UnknownSubmission,
+                ErrorCategory = ErrorCategory.UnknownSubmission,
+                ErrorMessage = "Không có ProviderJobId để đối soát tự động. Vui lòng kiểm tra trên console nhà cung cấp hoặc hủy thủ công.",
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            await _repo.SaveJobAsync(job, ct);
+            return job;
+        }
+
+        var adapter = _registry.FindAdapter(job.ProviderId)
+            ?? throw new InvalidOperationException($"Adapter '{job.ProviderId}' không khả dụng.");
+        var account = await _accounts.GetAccountAsync(job.AccountId, ct)
+            ?? throw new InvalidOperationException("Không tìm thấy tài khoản của job.");
+        var secret = await _accounts.ResolveSecretAsync(account.Id, ct)
+            ?? throw new InvalidOperationException("Thiếu secret để đối soát job.");
+
+        var reservedUsd = string.Equals(job.CostUnit, "USD", StringComparison.OrdinalIgnoreCase)
+            ? (job.EstimatedCost ?? 0m)
+            : 0m;
+
+        return await PollAndFinalizeAsync(job, adapter, account, secret, reservedUsd, ct);
+    }
+
+    public async Task<int> ReconcilePendingJobsOnStartupAsync(CancellationToken ct = default)
+    {
+        var pending = await _repo.ListPendingJobsAsync(ct);
+        var reconciled = 0;
+        foreach (var job in pending)
+        {
+            if (string.IsNullOrWhiteSpace(job.ProviderJobId))
+            {
+                var updated = job with
+                {
+                    Status = job.Status == JobStatus.Running ? JobStatus.UnknownSubmission : JobStatus.Failed,
+                    ErrorCategory = job.Status == JobStatus.Running ? ErrorCategory.UnknownSubmission : ErrorCategory.Transient,
+                    ErrorMessage = "Ứng dụng khởi động lại trước khi hoàn tất tác vụ; cần đối soát trước khi gửi lại.",
+                    UpdatedAt = DateTimeOffset.UtcNow
+                };
+                await _repo.SaveJobAsync(updated, ct);
+                reconciled++;
+                continue;
+            }
+
+            try
+            {
+                var recovering = job with { Status = JobStatus.Recovering, UpdatedAt = DateTimeOffset.UtcNow };
+                await _repo.SaveJobAsync(recovering, ct);
+                await ReconcileJobAsync(job.Id, ct);
+                reconciled++;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn($"Không thể tự đối soát job {job.Id} khi khởi động: {ex.Message}");
+            }
+        }
+
+        return reconciled;
+    }
+
+    public async Task<VideoJob> CancelJobAsync(string jobId, CancellationToken ct = default)
+    {
+        var job = await _repo.GetJobAsync(jobId, ct)
+            ?? throw new InvalidOperationException($"Không tìm thấy job '{jobId}'.");
+
+        if (!string.IsNullOrWhiteSpace(job.ProviderJobId) && !string.IsNullOrWhiteSpace(job.AccountId))
+        {
+            var adapter = _registry.FindAdapter(job.ProviderId);
+            var account = await _accounts.GetAccountAsync(job.AccountId, ct);
+            var secret = account is not null ? await _accounts.ResolveSecretAsync(account.Id, ct) : null;
+            if (adapter is not null && account is not null && !string.IsNullOrWhiteSpace(secret))
+            {
+                await adapter.CancelAsync(job.ProviderJobId, account, secret, ct);
+            }
+        }
+
+        var reservedUsd = string.Equals(job.CostUnit, "USD", StringComparison.OrdinalIgnoreCase)
+            ? (job.EstimatedCost ?? 0m)
+            : 0m;
+        await _credits.ReleaseReservationAsync(job.ProjectId, job.Id, reservedUsd, "USER_CANCEL", ct);
+
+        var cancelled = job with
+        {
+            Status = JobStatus.Cancelled,
+            ErrorMessage = "Đã hủy bởi người dùng.",
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        await _repo.SaveJobAsync(cancelled, ct);
+        return cancelled;
+    }
+
+    public HandoffPackage PrepareHandoffPackage(
+        string providerId,
+        string prompt,
+        string aspectRatio,
+        int durationSec,
+        string resolution)
+    {
+        var provider = _registry.FindProvider(providerId)
+            ?? throw new InvalidOperationException($"Không tìm thấy provider '{providerId}'.");
+
+        var launchUrl = string.IsNullOrWhiteSpace(provider.BaseUrl)
+            ? "https://labs.google/fx/tools/flow"
+            : provider.BaseUrl;
+
+        var formattedPrompt = string.IsNullOrWhiteSpace(prompt)
+            ? string.Empty
+            : $"{prompt.Trim()}\n\n[Gợi ý thông số thủ công: Tỉ lệ {aspectRatio} | Thời lượng ~{durationSec}s | Độ phân giải {resolution}]";
+
+        return new HandoffPackage(
+            ProviderId: provider.Id,
+            LaunchUrl: launchUrl,
+            FormattedPrompt: formattedPrompt,
+            AspectRatio: aspectRatio,
+            DurationSec: durationSec,
+            Resolution: resolution,
+            Checklist:
+            [
+                "Đây là luồng dự phòng thủ công (không phải tạo video tự động qua API).",
+                $"1. Mở {launchUrl} bằng tài khoản Google Flow của bạn.",
+                "2. Dán prompt đã chuẩn bị và tạo clip trên web.",
+                "3. Tải file MP4 về máy rồi bấm 'Nhập file MP4 thật' trong Ultimate Studio."
+            ]);
+    }
+
+    public async Task<(VideoJob Job, AssetRecord Asset)> ImportRealVideoAsync(
+        string projectId,
+        string sourceFilePath,
+        OriginType originType,
+        string promptNote,
+        string? providerId = null,
+        CancellationToken ct = default)
+    {
+        if (originType == OriginType.ApiGenerated)
+        {
+            throw new ArgumentException("Import không được phép gán nhãn ApiGenerated.", nameof(originType));
+        }
+
+        if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
+        {
+            throw new FileNotFoundException("File video nguồn không tồn tại.", sourceFilePath);
+        }
+
+        var ext = Path.GetExtension(sourceFilePath);
+        if (!AllowedVideoExtensions.Contains(ext))
+        {
+            throw new InvalidOperationException($"Định dạng '{ext}' không được hỗ trợ. Chỉ chấp nhận .mp4, .mov, .webm.");
+        }
+
+        var info = new FileInfo(sourceFilePath);
+        if (info.Length <= 0)
+        {
+            throw new InvalidOperationException("File video rỗng (0 bytes).");
+        }
+
+        var projectAssetDir = Path.Combine(_assetsRoot, projectId);
+        Directory.CreateDirectory(projectAssetDir);
+
+        var assetId = $"ast-{Guid.NewGuid():N}"[..16];
+        var jobId = $"job-{Guid.NewGuid():N}"[..16];
+        var fileName = $"{assetId}{ext.ToLowerInvariant()}";
+        var targetPath = Path.Combine(projectAssetDir, fileName);
+        File.Copy(sourceFilePath, targetPath, overwrite: true);
+
+        var sha256 = await ComputeFileSha256Async(targetPath, ct);
+        var relPath = $"{projectId}/{fileName}";
+        var mimeType = ext.ToLowerInvariant() switch
+        {
+            ".webm" => "video/webm",
+            ".mov" => "video/quicktime",
+            _ => "video/mp4"
+        };
+
+        var now = DateTimeOffset.UtcNow;
+        var asset = new AssetRecord(
+            Id: assetId,
+            ProjectId: projectId,
+            JobId: jobId,
+            OriginType: originType,
+            RelativePath: relPath,
+            FullPath: targetPath,
+            Sha256: sha256,
+            SizeBytes: info.Length,
+            MimeType: mimeType,
+            MetadataJson: JsonSerializer.Serialize(new { sourceFileName = Path.GetFileName(sourceFilePath), originType = originType.ToString() }),
+            CreatedAt: now);
+
+        var effectiveProvider = string.IsNullOrWhiteSpace(providerId)
+            ? (originType == OriginType.ImportedHandoff ? "google_flow_handoff" : "local_import")
+            : providerId;
+
+        var job = new VideoJob(
+            Id: jobId,
+            ProjectId: projectId,
+            ProviderId: effectiveProvider,
+            ModelId: originType == OriginType.ImportedHandoff ? "manual-flow-import" : "manual-local-import",
+            AccountId: null,
+            OriginType: originType,
+            Status: JobStatus.Completed,
+            IdempotencyKey: Guid.NewGuid().ToString("N"),
+            RequestFingerprint: sha256,
+            Prompt: string.IsNullOrWhiteSpace(promptNote) ? $"Nhập thủ công: {Path.GetFileName(sourceFilePath)}" : promptNote.Trim(),
+            InputImagePath: null,
+            ParamsJson: "{}",
+            ProviderJobId: null,
+            EstimatedCost: 0m,
+            ActualCost: 0m,
+            CostUnit: "NONE",
+            ErrorCategory: ErrorCategory.None,
+            ErrorMessage: null,
+            AssetId: assetId,
+            CreatedAt: now,
+            UpdatedAt: now);
+
+        await _repo.SaveAssetAsync(asset, ct);
+        await _repo.SaveJobAsync(job, ct);
+        await SaveCheckpointAsync(job, "IMPORTED_REAL_VIDEO", ct);
+
+        _logger.Info($"Đã nhập clip thật {fileName} ({info.Length} bytes) vào project {projectId} với nguồn {originType}.");
+        return (job, asset);
+    }
+
+    public async Task<string> ExportAssetAsync(string assetId, string destinationPath, CancellationToken ct = default)
+    {
+        var asset = await _repo.GetAssetAsync(assetId, ct)
+            ?? throw new InvalidOperationException($"Không tìm thấy asset '{assetId}'.");
+        if (!File.Exists(asset.FullPath))
+        {
+            throw new FileNotFoundException("File asset nội bộ không còn tồn tại.", asset.FullPath);
+        }
+
+        var dir = Path.GetDirectoryName(destinationPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        File.Copy(asset.FullPath, destinationPath, overwrite: true);
+        return destinationPath;
+    }
+
+    private async Task<VideoJob> PollAndFinalizeAsync(
+        VideoJob job,
+        IVideoProviderAdapter adapter,
+        AccountReference account,
+        string secret,
+        decimal reservedUsd,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(job.ProviderJobId))
+        {
+            return job;
+        }
+
+        const int maxPolls = 60;
+        for (var i = 0; i < maxPolls; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var status = await adapter.GetStatusAsync(job.ProviderJobId, account, secret, ct);
+            if (status.Status == JobStatus.Completed)
+            {
+                var projectAssetDir = Path.Combine(_assetsRoot, job.ProjectId);
+                Directory.CreateDirectory(projectAssetDir);
+                var assetId = $"ast-{Guid.NewGuid():N}"[..16];
+                var fileName = $"{assetId}.mp4";
+                var targetPath = Path.Combine(projectAssetDir, fileName);
+
+                await adapter.DownloadResultAsync(status, targetPath, account, secret, ct);
+                var fileInfo = new FileInfo(targetPath);
+                if (!fileInfo.Exists || fileInfo.Length <= 0)
+                {
+                    throw new IOException("File tải về từ provider bị rỗng.");
+                }
+
+                var sha256 = await ComputeFileSha256Async(targetPath, ct);
+                var relPath = $"{job.ProjectId}/{fileName}";
+                var asset = new AssetRecord(
+                    Id: assetId,
+                    ProjectId: job.ProjectId,
+                    JobId: job.Id,
+                    OriginType: OriginType.ApiGenerated,
+                    RelativePath: relPath,
+                    FullPath: targetPath,
+                    Sha256: sha256,
+                    SizeBytes: fileInfo.Length,
+                    MimeType: "video/mp4",
+                    MetadataJson: JsonSerializer.Serialize(new { job.ProviderId, job.ModelId }),
+                    CreatedAt: DateTimeOffset.UtcNow);
+
+                await _repo.SaveAssetAsync(asset, ct);
+                var finalCost = status.ActualCost ?? job.EstimatedCost;
+                var finalUnit = status.CostUnit ?? job.CostUnit;
+                await _credits.CommitActualCostAsync(job.ProjectId, job.Id, reservedUsd, finalCost, finalUnit, ct);
+
+                job = job with
+                {
+                    Status = JobStatus.Completed,
+                    ActualCost = finalCost,
+                    CostUnit = finalUnit,
+                    AssetId = assetId,
+                    ErrorCategory = ErrorCategory.None,
+                    ErrorMessage = null,
+                    UpdatedAt = DateTimeOffset.UtcNow
+                };
+                await _repo.SaveJobAsync(job, ct);
+                await SaveCheckpointAsync(job, "COMPLETED_ASSET_SAVED", ct);
+                return job;
+            }
+
+            if (status.Status is JobStatus.Failed or JobStatus.Blocked or JobStatus.Cancelled)
+            {
+                await _credits.ReleaseReservationAsync(job.ProjectId, job.Id, reservedUsd, status.ErrorCategory.ToString(), ct);
+                job = job with
+                {
+                    Status = status.Status,
+                    ErrorCategory = status.ErrorCategory,
+                    ErrorMessage = LogRedactor.Redact(status.ErrorMessage),
+                    UpdatedAt = DateTimeOffset.UtcNow
+                };
+                await _repo.SaveJobAsync(job, ct);
+                await SaveCheckpointAsync(job, "POLL_TERMINAL_ERROR", ct);
+                return job;
+            }
+
+            job = job with { Status = JobStatus.Running, UpdatedAt = DateTimeOffset.UtcNow };
+            await _repo.SaveJobAsync(job, ct);
+            await Task.Delay(TimeSpan.FromSeconds(3), ct);
+        }
+
+        job = job with
+        {
+            Status = JobStatus.Waiting,
+            ErrorMessage = "Job vẫn đang xử lý trên cloud; bạn có thể bấm Đối soát trạng thái sau.",
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        await _repo.SaveJobAsync(job, ct);
+        return job;
+    }
+
+    private Task SaveCheckpointAsync(VideoJob job, string step, CancellationToken ct)
+    {
+        var cp = new CheckpointRecord(
+            Id: Guid.NewGuid().ToString("N"),
+            ProjectId: job.ProjectId,
+            JobId: job.Id,
+            Step: step,
+            PayloadJson: JsonSerializer.Serialize(new { job.Status, job.ProviderJobId, job.AssetId }),
+            CreatedAt: DateTimeOffset.UtcNow);
+        return _repo.SaveCheckpointAsync(cp, ct);
+    }
+
+    private static string ComputeSha256Text(string value)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(value));
+        return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    private static async Task<string> ComputeFileSha256Async(string path, CancellationToken ct)
+    {
+        await using var stream = File.OpenRead(path);
+        var bytes = await SHA256.HashDataAsync(stream, ct);
+        return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+}

@@ -1,0 +1,804 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using UltimateStudio.Core.Contracts;
+using UltimateStudio.Core.Models;
+
+namespace UltimateStudio.Storage;
+
+public sealed class SqliteStudioRepository : IStudioRepository
+{
+    private readonly string _dbPath;
+    private readonly string _connectionString;
+
+    public SqliteStudioRepository(string dbPath)
+    {
+        _dbPath = dbPath;
+        var dir = Path.GetDirectoryName(dbPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = true
+        }.ToString();
+    }
+
+    private async Task<SqliteConnection> OpenAsync(CancellationToken ct)
+    {
+        var conn = new SqliteConnection(_connectionString);
+        await conn.OpenAsync(ct);
+        await using var pragma = conn.CreateCommand();
+        pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
+        await pragma.ExecuteNonQueryAsync(ct);
+        return conn;
+    }
+
+    public async Task InitializeAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );
+                """;
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        var currentVersion = await GetCurrentSchemaVersionAsync(conn, ct);
+        if (currentVersion < 1)
+        {
+            if (currentVersion > 0 && File.Exists(_dbPath))
+            {
+                File.Copy(_dbPath, $"{_dbPath}.bak.v{currentVersion}", overwrite: true);
+            }
+
+            await ApplyMigrationV1Async(conn, ct);
+        }
+    }
+
+    private static async Task<int> GetCurrentSchemaVersionAsync(SqliteConnection conn, CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COALESCE(MAX(version), 0) FROM schema_migrations;";
+        var scalar = await cmd.ExecuteScalarAsync(ct);
+        return Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
+    }
+
+    private static async Task ApplyMigrationV1Async(SqliteConnection conn, CancellationToken ct)
+    {
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                default_provider_id TEXT NULL,
+                default_account_id TEXT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS provider_configs (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                integration_mode TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                is_enabled INTEGER NOT NULL,
+                catalog_version TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS model_capabilities (
+                id TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                supports_t2v INTEGER NOT NULL,
+                supports_i2v INTEGER NOT NULL,
+                supported_durations_json TEXT NOT NULL,
+                supported_ratios_json TEXT NOT NULL,
+                supported_resolutions_json TEXT NOT NULL,
+                supports_audio INTEGER NOT NULL,
+                pricing_unit TEXT NOT NULL,
+                estimated_unit_price REAL NULL,
+                quota_scope TEXT NOT NULL,
+                last_verified TEXT NOT NULL,
+                doc_url TEXT NOT NULL,
+                PRIMARY KEY (provider_id, id),
+                FOREIGN KEY (provider_id) REFERENCES provider_configs(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS account_references (
+                id TEXT PRIMARY KEY,
+                provider_id TEXT NOT NULL,
+                label TEXT NOT NULL,
+                auth_type TEXT NOT NULL,
+                secret_ref TEXT NOT NULL,
+                status TEXT NOT NULL,
+                scope_note TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS budget_policies (
+                project_id TEXT PRIMARY KEY,
+                mode TEXT NOT NULL,
+                approved_limit_usd REAL NOT NULL,
+                allow_unknown_cost INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS budget_ledger (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                job_id TEXT NULL,
+                entry_type TEXT NOT NULL,
+                amount REAL NOT NULL,
+                unit TEXT NOT NULL,
+                note TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                account_id TEXT NULL,
+                origin_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                request_fingerprint TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                input_image_path TEXT NULL,
+                params_json TEXT NOT NULL,
+                provider_job_id TEXT NULL,
+                estimated_cost REAL NULL,
+                actual_cost REAL NULL,
+                cost_unit TEXT NOT NULL,
+                error_category TEXT NOT NULL,
+                error_message TEXT NULL,
+                asset_id TEXT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS assets (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                job_id TEXT NULL,
+                origin_type TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                full_path TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                mime_type TEXT NOT NULL,
+                metadata_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS checkpoints (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                step TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            INSERT INTO schema_migrations (version, name, applied_at)
+            VALUES (1, 'initial_mvp_r1_schema', $now);
+            """;
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<Project>> ListProjectsAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name, description, default_provider_id, default_account_id, created_at, updated_at FROM projects ORDER BY updated_at DESC;";
+        var list = new List<Project>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(ReadProject(r));
+        }
+
+        return list;
+    }
+
+    public async Task<Project?> GetProjectAsync(string projectId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name, description, default_provider_id, default_account_id, created_at, updated_at FROM projects WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", projectId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? ReadProject(r) : null;
+    }
+
+    public async Task SaveProjectAsync(Project project, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO projects (id, name, description, default_provider_id, default_account_id, created_at, updated_at)
+            VALUES ($id, $name, $desc, $dp, $da, $ca, $ua)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                default_provider_id = excluded.default_provider_id,
+                default_account_id = excluded.default_account_id,
+                updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$id", project.Id);
+        cmd.Parameters.AddWithValue("$name", project.Name);
+        cmd.Parameters.AddWithValue("$desc", project.Description);
+        cmd.Parameters.AddWithValue("$dp", (object?)project.DefaultProviderId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$da", (object?)project.DefaultAccountId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$ca", project.CreatedAt.ToString("O"));
+        cmd.Parameters.AddWithValue("$ua", project.UpdatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task UpsertCatalogAsync(
+        IReadOnlyList<ProviderConfig> providers,
+        IReadOnlyList<ModelCapability> models,
+        CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+
+        foreach (var p in providers)
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO provider_configs (id, display_name, integration_mode, base_url, is_enabled, catalog_version, updated_at)
+                VALUES ($id, $dn, $im, $bu, $en, $cv, $ua)
+                ON CONFLICT(id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    integration_mode = excluded.integration_mode,
+                    base_url = excluded.base_url,
+                    is_enabled = excluded.is_enabled,
+                    catalog_version = excluded.catalog_version,
+                    updated_at = excluded.updated_at;
+                """;
+            cmd.Parameters.AddWithValue("$id", p.Id);
+            cmd.Parameters.AddWithValue("$dn", p.DisplayName);
+            cmd.Parameters.AddWithValue("$im", p.IntegrationMode.ToString());
+            cmd.Parameters.AddWithValue("$bu", p.BaseUrl);
+            cmd.Parameters.AddWithValue("$en", p.IsEnabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$cv", p.CatalogVersion);
+            cmd.Parameters.AddWithValue("$ua", p.UpdatedAt.ToString("O"));
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var m in models)
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO model_capabilities (
+                    id, provider_id, display_name, supports_t2v, supports_i2v,
+                    supported_durations_json, supported_ratios_json, supported_resolutions_json,
+                    supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url)
+                VALUES ($id, $pid, $dn, $t2v, $i2v, $dur, $rat, $res, $aud, $pu, $up, $qs, $lv, $du)
+                ON CONFLICT(provider_id, id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    supports_t2v = excluded.supports_t2v,
+                    supports_i2v = excluded.supports_i2v,
+                    supported_durations_json = excluded.supported_durations_json,
+                    supported_ratios_json = excluded.supported_ratios_json,
+                    supported_resolutions_json = excluded.supported_resolutions_json,
+                    supports_audio = excluded.supports_audio,
+                    pricing_unit = excluded.pricing_unit,
+                    estimated_unit_price = excluded.estimated_unit_price,
+                    quota_scope = excluded.quota_scope,
+                    last_verified = excluded.last_verified,
+                    doc_url = excluded.doc_url;
+                """;
+            cmd.Parameters.AddWithValue("$id", m.Id);
+            cmd.Parameters.AddWithValue("$pid", m.ProviderId);
+            cmd.Parameters.AddWithValue("$dn", m.DisplayName);
+            cmd.Parameters.AddWithValue("$t2v", m.SupportsT2V ? 1 : 0);
+            cmd.Parameters.AddWithValue("$i2v", m.SupportsI2V ? 1 : 0);
+            cmd.Parameters.AddWithValue("$dur", JsonSerializer.Serialize(m.SupportedDurationsSec));
+            cmd.Parameters.AddWithValue("$rat", JsonSerializer.Serialize(m.SupportedRatios));
+            cmd.Parameters.AddWithValue("$res", JsonSerializer.Serialize(m.SupportedResolutions));
+            cmd.Parameters.AddWithValue("$aud", m.SupportsAudio ? 1 : 0);
+            cmd.Parameters.AddWithValue("$pu", m.PricingUnit);
+            cmd.Parameters.AddWithValue("$up", m.EstimatedUnitPrice is null ? DBNull.Value : (double)m.EstimatedUnitPrice.Value);
+            cmd.Parameters.AddWithValue("$qs", m.QuotaScope);
+            cmd.Parameters.AddWithValue("$lv", m.LastVerified);
+            cmd.Parameters.AddWithValue("$du", m.DocUrl);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AccountReference>> ListAccountsAsync(string? providerId = null, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = string.IsNullOrWhiteSpace(providerId)
+            ? "SELECT id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at FROM account_references ORDER BY provider_id, label;"
+            : "SELECT id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at FROM account_references WHERE provider_id = $pid ORDER BY label;";
+        if (!string.IsNullOrWhiteSpace(providerId))
+        {
+            cmd.Parameters.AddWithValue("$pid", providerId);
+        }
+
+        var list = new List<AccountReference>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(ReadAccount(r));
+        }
+
+        return list;
+    }
+
+    public async Task<AccountReference?> GetAccountAsync(string accountId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at FROM account_references WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", accountId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? ReadAccount(r) : null;
+    }
+
+    public async Task SaveAccountAsync(AccountReference account, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO account_references (id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at)
+            VALUES ($id, $pid, $lbl, $at, $sr, $st, $sn, $ca, $ua)
+            ON CONFLICT(id) DO UPDATE SET
+                provider_id = excluded.provider_id,
+                label = excluded.label,
+                auth_type = excluded.auth_type,
+                secret_ref = excluded.secret_ref,
+                status = excluded.status,
+                scope_note = excluded.scope_note,
+                updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$id", account.Id);
+        cmd.Parameters.AddWithValue("$pid", account.ProviderId);
+        cmd.Parameters.AddWithValue("$lbl", account.Label);
+        cmd.Parameters.AddWithValue("$at", account.AuthType);
+        cmd.Parameters.AddWithValue("$sr", account.SecretRef);
+        cmd.Parameters.AddWithValue("$st", account.Status.ToString());
+        cmd.Parameters.AddWithValue("$sn", account.ScopeNote);
+        cmd.Parameters.AddWithValue("$ca", account.CreatedAt.ToString("O"));
+        cmd.Parameters.AddWithValue("$ua", account.UpdatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task DeleteAccountAsync(string accountId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM account_references WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", accountId);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<BudgetPolicy?> GetBudgetPolicyAsync(string projectId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT project_id, mode, approved_limit_usd, allow_unknown_cost, updated_at FROM budget_policies WHERE project_id = $pid;";
+        cmd.Parameters.AddWithValue("$pid", projectId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct))
+        {
+            return null;
+        }
+
+        return new BudgetPolicy(
+            ProjectId: r.GetString(0),
+            Mode: Enum.Parse<BudgetMode>(r.GetString(1), true),
+            ApprovedLimitUsd: Convert.ToDecimal(r.GetDouble(2), CultureInfo.InvariantCulture),
+            AllowUnknownCost: r.GetInt32(3) == 1,
+            UpdatedAt: DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture));
+    }
+
+    public async Task SaveBudgetPolicyAsync(BudgetPolicy policy, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO budget_policies (project_id, mode, approved_limit_usd, allow_unknown_cost, updated_at)
+            VALUES ($pid, $mode, $lim, $unk, $ua)
+            ON CONFLICT(project_id) DO UPDATE SET
+                mode = excluded.mode,
+                approved_limit_usd = excluded.approved_limit_usd,
+                allow_unknown_cost = excluded.allow_unknown_cost,
+                updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$pid", policy.ProjectId);
+        cmd.Parameters.AddWithValue("$mode", policy.Mode.ToString());
+        cmd.Parameters.AddWithValue("$lim", (double)policy.ApprovedLimitUsd);
+        cmd.Parameters.AddWithValue("$unk", policy.AllowUnknownCost ? 1 : 0);
+        cmd.Parameters.AddWithValue("$ua", policy.UpdatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<BudgetLedgerEntry>> ListLedgerAsync(string projectId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, project_id, job_id, entry_type, amount, unit, note, created_at FROM budget_ledger WHERE project_id = $pid ORDER BY created_at DESC;";
+        cmd.Parameters.AddWithValue("$pid", projectId);
+        var list = new List<BudgetLedgerEntry>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new BudgetLedgerEntry(
+                Id: r.GetString(0),
+                ProjectId: r.GetString(1),
+                JobId: r.IsDBNull(2) ? null : r.GetString(2),
+                EntryType: Enum.Parse<LedgerEntryType>(r.GetString(3), true),
+                Amount: Convert.ToDecimal(r.GetDouble(4), CultureInfo.InvariantCulture),
+                Unit: r.GetString(5),
+                Note: r.GetString(6),
+                CreatedAt: DateTimeOffset.Parse(r.GetString(7), CultureInfo.InvariantCulture)));
+        }
+
+        return list;
+    }
+
+    public async Task<(bool Success, string? Reason)> TryReserveBudgetAtomicAsync(
+        BudgetPolicy policy,
+        BudgetLedgerEntry reserveEntry,
+        CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        // IMMEDIATE transaction prevents concurrent parallel jobs from overspending the project cap.
+        await using (var beginCmd = conn.CreateCommand())
+        {
+            beginCmd.CommandText = "BEGIN IMMEDIATE;";
+            await beginCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        try
+        {
+            decimal reserved = 0m;
+            decimal spent = 0m;
+            await using (var sumCmd = conn.CreateCommand())
+            {
+                sumCmd.CommandText = """
+                    SELECT entry_type, COALESCE(SUM(amount), 0)
+                    FROM budget_ledger
+                    WHERE project_id = $pid AND unit = 'USD'
+                    GROUP BY entry_type;
+                    """;
+                sumCmd.Parameters.AddWithValue("$pid", policy.ProjectId);
+                await using var r = await sumCmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct))
+                {
+                    var type = r.GetString(0);
+                    var sum = Convert.ToDecimal(r.GetDouble(1), CultureInfo.InvariantCulture);
+                    if (type.Equals(nameof(LedgerEntryType.Reserve), StringComparison.OrdinalIgnoreCase)) reserved += sum;
+                    else if (type.Equals(nameof(LedgerEntryType.Release), StringComparison.OrdinalIgnoreCase)) reserved -= sum;
+                    else if (type.Equals(nameof(LedgerEntryType.Commit), StringComparison.OrdinalIgnoreCase)) spent += sum;
+                }
+            }
+
+            reserved = Math.Max(0m, reserved);
+            var available = policy.ApprovedLimitUsd - reserved - spent;
+            if (reserveEntry.Amount > available)
+            {
+                await using var rb = conn.CreateCommand();
+                rb.CommandText = "ROLLBACK;";
+                await rb.ExecuteNonQueryAsync(ct);
+                return (false, $"Vượt ngân sách khả dụng: cần ${reserveEntry.Amount:F2} USD, còn lại ${Math.Max(0m, available):F2} USD.");
+            }
+
+            await using (var ins = conn.CreateCommand())
+            {
+                ins.CommandText = """
+                    INSERT INTO budget_ledger (id, project_id, job_id, entry_type, amount, unit, note, created_at)
+                    VALUES ($id, $pid, $jid, $et, $amt, $unit, $note, $ca);
+                    """;
+                ins.Parameters.AddWithValue("$id", reserveEntry.Id);
+                ins.Parameters.AddWithValue("$pid", reserveEntry.ProjectId);
+                ins.Parameters.AddWithValue("$jid", (object?)reserveEntry.JobId ?? DBNull.Value);
+                ins.Parameters.AddWithValue("$et", reserveEntry.EntryType.ToString());
+                ins.Parameters.AddWithValue("$amt", (double)reserveEntry.Amount);
+                ins.Parameters.AddWithValue("$unit", reserveEntry.Unit);
+                ins.Parameters.AddWithValue("$note", reserveEntry.Note);
+                ins.Parameters.AddWithValue("$ca", reserveEntry.CreatedAt.ToString("O"));
+                await ins.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var commitCmd = conn.CreateCommand())
+            {
+                commitCmd.CommandText = "COMMIT;";
+                await commitCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            return (true, null);
+        }
+        catch
+        {
+            await using var rb = conn.CreateCommand();
+            rb.CommandText = "ROLLBACK;";
+            await rb.ExecuteNonQueryAsync(CancellationToken.None);
+            throw;
+        }
+    }
+
+    public async Task AppendLedgerEntryAsync(BudgetLedgerEntry entry, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO budget_ledger (id, project_id, job_id, entry_type, amount, unit, note, created_at)
+            VALUES ($id, $pid, $jid, $et, $amt, $unit, $note, $ca);
+            """;
+        cmd.Parameters.AddWithValue("$id", entry.Id);
+        cmd.Parameters.AddWithValue("$pid", entry.ProjectId);
+        cmd.Parameters.AddWithValue("$jid", (object?)entry.JobId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$et", entry.EntryType.ToString());
+        cmd.Parameters.AddWithValue("$amt", (double)entry.Amount);
+        cmd.Parameters.AddWithValue("$unit", entry.Unit);
+        cmd.Parameters.AddWithValue("$note", entry.Note);
+        cmd.Parameters.AddWithValue("$ca", entry.CreatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<VideoJob>> ListJobsAsync(string projectId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, project_id, provider_id, model_id, account_id, origin_type, status,
+                   idempotency_key, request_fingerprint, prompt, input_image_path, params_json,
+                   provider_job_id, estimated_cost, actual_cost, cost_unit, error_category,
+                   error_message, asset_id, created_at, updated_at
+            FROM jobs WHERE project_id = $pid ORDER BY created_at DESC;
+            """;
+        cmd.Parameters.AddWithValue("$pid", projectId);
+        var list = new List<VideoJob>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(ReadJob(r));
+        }
+
+        return list;
+    }
+
+    public async Task<IReadOnlyList<VideoJob>> ListPendingJobsAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, project_id, provider_id, model_id, account_id, origin_type, status,
+                   idempotency_key, request_fingerprint, prompt, input_image_path, params_json,
+                   provider_job_id, estimated_cost, actual_cost, cost_unit, error_category,
+                   error_message, asset_id, created_at, updated_at
+            FROM jobs
+            WHERE status IN ('Queued', 'Running', 'Retrying', 'Recovering')
+            ORDER BY created_at ASC;
+            """;
+        var list = new List<VideoJob>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(ReadJob(r));
+        }
+
+        return list;
+    }
+
+    public async Task<VideoJob?> GetJobAsync(string jobId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, project_id, provider_id, model_id, account_id, origin_type, status,
+                   idempotency_key, request_fingerprint, prompt, input_image_path, params_json,
+                   provider_job_id, estimated_cost, actual_cost, cost_unit, error_category,
+                   error_message, asset_id, created_at, updated_at
+            FROM jobs WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", jobId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? ReadJob(r) : null;
+    }
+
+    public async Task SaveJobAsync(VideoJob job, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO jobs (
+                id, project_id, provider_id, model_id, account_id, origin_type, status,
+                idempotency_key, request_fingerprint, prompt, input_image_path, params_json,
+                provider_job_id, estimated_cost, actual_cost, cost_unit, error_category,
+                error_message, asset_id, created_at, updated_at)
+            VALUES ($id, $pid, $prov, $mod, $acc, $orig, $st, $ik, $fp, $pr, $img, $par, $pjid, $ec, $ac, $cu, $ecat, $emsg, $aid, $ca, $ua)
+            ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status,
+                provider_job_id = excluded.provider_job_id,
+                estimated_cost = excluded.estimated_cost,
+                actual_cost = excluded.actual_cost,
+                cost_unit = excluded.cost_unit,
+                error_category = excluded.error_category,
+                error_message = excluded.error_message,
+                asset_id = excluded.asset_id,
+                updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$id", job.Id);
+        cmd.Parameters.AddWithValue("$pid", job.ProjectId);
+        cmd.Parameters.AddWithValue("$prov", job.ProviderId);
+        cmd.Parameters.AddWithValue("$mod", job.ModelId);
+        cmd.Parameters.AddWithValue("$acc", (object?)job.AccountId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$orig", job.OriginType.ToString());
+        cmd.Parameters.AddWithValue("$st", job.Status.ToString());
+        cmd.Parameters.AddWithValue("$ik", job.IdempotencyKey);
+        cmd.Parameters.AddWithValue("$fp", job.RequestFingerprint);
+        cmd.Parameters.AddWithValue("$pr", job.Prompt);
+        cmd.Parameters.AddWithValue("$img", (object?)job.InputImagePath ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$par", job.ParamsJson);
+        cmd.Parameters.AddWithValue("$pjid", (object?)job.ProviderJobId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$ec", job.EstimatedCost is null ? DBNull.Value : (double)job.EstimatedCost.Value);
+        cmd.Parameters.AddWithValue("$ac", job.ActualCost is null ? DBNull.Value : (double)job.ActualCost.Value);
+        cmd.Parameters.AddWithValue("$cu", job.CostUnit);
+        cmd.Parameters.AddWithValue("$ecat", job.ErrorCategory.ToString());
+        cmd.Parameters.AddWithValue("$emsg", (object?)job.ErrorMessage ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$aid", (object?)job.AssetId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$ca", job.CreatedAt.ToString("O"));
+        cmd.Parameters.AddWithValue("$ua", job.UpdatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AssetRecord>> ListAssetsAsync(string projectId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, project_id, job_id, origin_type, relative_path, full_path, sha256, size_bytes, mime_type, metadata_json, created_at FROM assets WHERE project_id = $pid ORDER BY created_at DESC;";
+        cmd.Parameters.AddWithValue("$pid", projectId);
+        var list = new List<AssetRecord>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(ReadAsset(r));
+        }
+
+        return list;
+    }
+
+    public async Task<AssetRecord?> GetAssetAsync(string assetId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, project_id, job_id, origin_type, relative_path, full_path, sha256, size_bytes, mime_type, metadata_json, created_at FROM assets WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", assetId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? ReadAsset(r) : null;
+    }
+
+    public async Task SaveAssetAsync(AssetRecord asset, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO assets (id, project_id, job_id, origin_type, relative_path, full_path, sha256, size_bytes, mime_type, metadata_json, created_at)
+            VALUES ($id, $pid, $jid, $orig, $rp, $fp, $sha, $sz, $mt, $mj, $ca)
+            ON CONFLICT(id) DO UPDATE SET
+                relative_path = excluded.relative_path,
+                full_path = excluded.full_path,
+                size_bytes = excluded.size_bytes;
+            """;
+        cmd.Parameters.AddWithValue("$id", asset.Id);
+        cmd.Parameters.AddWithValue("$pid", asset.ProjectId);
+        cmd.Parameters.AddWithValue("$jid", (object?)asset.JobId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$orig", asset.OriginType.ToString());
+        cmd.Parameters.AddWithValue("$rp", asset.RelativePath);
+        cmd.Parameters.AddWithValue("$fp", asset.FullPath);
+        cmd.Parameters.AddWithValue("$sha", asset.Sha256);
+        cmd.Parameters.AddWithValue("$sz", asset.SizeBytes);
+        cmd.Parameters.AddWithValue("$mt", asset.MimeType);
+        cmd.Parameters.AddWithValue("$mj", asset.MetadataJson);
+        cmd.Parameters.AddWithValue("$ca", asset.CreatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task SaveCheckpointAsync(CheckpointRecord checkpoint, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO checkpoints (id, project_id, job_id, step, payload_json, created_at)
+            VALUES ($id, $pid, $jid, $step, $pj, $ca);
+            """;
+        cmd.Parameters.AddWithValue("$id", checkpoint.Id);
+        cmd.Parameters.AddWithValue("$pid", checkpoint.ProjectId);
+        cmd.Parameters.AddWithValue("$jid", checkpoint.JobId);
+        cmd.Parameters.AddWithValue("$step", checkpoint.Step);
+        cmd.Parameters.AddWithValue("$pj", checkpoint.PayloadJson);
+        cmd.Parameters.AddWithValue("$ca", checkpoint.CreatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private static Project ReadProject(SqliteDataReader r) => new(
+        Id: r.GetString(0),
+        Name: r.GetString(1),
+        Description: r.GetString(2),
+        DefaultProviderId: r.IsDBNull(3) ? null : r.GetString(3),
+        DefaultAccountId: r.IsDBNull(4) ? null : r.GetString(4),
+        CreatedAt: DateTimeOffset.Parse(r.GetString(5), CultureInfo.InvariantCulture),
+        UpdatedAt: DateTimeOffset.Parse(r.GetString(6), CultureInfo.InvariantCulture));
+
+    private static AccountReference ReadAccount(SqliteDataReader r) => new(
+        Id: r.GetString(0),
+        ProviderId: r.GetString(1),
+        Label: r.GetString(2),
+        AuthType: r.GetString(3),
+        SecretRef: r.GetString(4),
+        Status: Enum.Parse<AccountStatus>(r.GetString(5), true),
+        ScopeNote: r.GetString(6),
+        CreatedAt: DateTimeOffset.Parse(r.GetString(7), CultureInfo.InvariantCulture),
+        UpdatedAt: DateTimeOffset.Parse(r.GetString(8), CultureInfo.InvariantCulture));
+
+    private static VideoJob ReadJob(SqliteDataReader r) => new(
+        Id: r.GetString(0),
+        ProjectId: r.GetString(1),
+        ProviderId: r.GetString(2),
+        ModelId: r.GetString(3),
+        AccountId: r.IsDBNull(4) ? null : r.GetString(4),
+        OriginType: Enum.Parse<OriginType>(r.GetString(5), true),
+        Status: Enum.Parse<JobStatus>(r.GetString(6), true),
+        IdempotencyKey: r.GetString(7),
+        RequestFingerprint: r.GetString(8),
+        Prompt: r.GetString(9),
+        InputImagePath: r.IsDBNull(10) ? null : r.GetString(10),
+        ParamsJson: r.GetString(11),
+        ProviderJobId: r.IsDBNull(12) ? null : r.GetString(12),
+        EstimatedCost: r.IsDBNull(13) ? null : Convert.ToDecimal(r.GetDouble(13), CultureInfo.InvariantCulture),
+        ActualCost: r.IsDBNull(14) ? null : Convert.ToDecimal(r.GetDouble(14), CultureInfo.InvariantCulture),
+        CostUnit: r.GetString(15),
+        ErrorCategory: Enum.Parse<ErrorCategory>(r.GetString(16), true),
+        ErrorMessage: r.IsDBNull(17) ? null : r.GetString(17),
+        AssetId: r.IsDBNull(18) ? null : r.GetString(18),
+        CreatedAt: DateTimeOffset.Parse(r.GetString(19), CultureInfo.InvariantCulture),
+        UpdatedAt: DateTimeOffset.Parse(r.GetString(20), CultureInfo.InvariantCulture));
+
+    private static AssetRecord ReadAsset(SqliteDataReader r) => new(
+        Id: r.GetString(0),
+        ProjectId: r.GetString(1),
+        JobId: r.IsDBNull(2) ? null : r.GetString(2),
+        OriginType: Enum.Parse<OriginType>(r.GetString(3), true),
+        RelativePath: r.GetString(4),
+        FullPath: r.GetString(5),
+        Sha256: r.GetString(6),
+        SizeBytes: r.GetInt64(7),
+        MimeType: r.GetString(8),
+        MetadataJson: r.GetString(9),
+        CreatedAt: DateTimeOffset.Parse(r.GetString(10), CultureInfo.InvariantCulture));
+}

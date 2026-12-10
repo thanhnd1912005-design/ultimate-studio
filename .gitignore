@@ -27,3 +27,8 @@ __pycache__/
 *.bin
 logs/
 *.log
+bin/
+obj/
+.vs/
+*.user
+TestResults/

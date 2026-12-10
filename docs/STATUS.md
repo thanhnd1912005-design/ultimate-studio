@@ -2,11 +2,10 @@
 
 - **Ngày cập nhật**: 2026-12-10
 - **Workspace**: `D:\Ultimate Studio` (Git độc lập, không liên hệ project cũ)
-- **Phase hiện tại**: Testing (R1)
-- **Task đang thực hiện**: `ULT-005` (`IN_PROGRESS`; đã hoàn tất `ULT-001`..`ULT-004`)
-- **Ngân sách phát sinh được duyệt**: `0` (không tự bật billing; không chạy job trả phí khi chưa cấp key & duyệt ngân sách POC)
-- **Kết quả triển khai & kiểm thử (`ULT-004` / `ULT-005` bước đầu)**:
-  - Stack `.NET 9 WPF + WebView2 + SQLite + DPAPI` đã build thành công (`0 Warning, 0 Error`).
-  - `dotnet test`: **13/13 PASS** (catalog registry, DPAPI, log redaction, SQLite persistence, IPC allowlist, budget concurrency guard, timeout/policy fault injection, real MP4 import/export, startup crash reconcile).
-  - Kiểm thử Desktop UI thật (`UltimateStudio.exe --verify-ui`): **PASS** (nạp 5 providers, khóa nút gửi API ở `$0 Free`, khóa 6 mục R2, tạo project + lưu tài khoản DPAPI + cập nhật budget `$1.00` mở khóa submit và ước lượng `$0.24 USD`).
-- **Blocker cho E2E Live API**: Chưa có API key thật & ngân sách POC được duyệt để test gọi API tạo video trực tiếp từ cloud.
+- **Phase hiện tại**: AI Model Integration — P0 (`ULT-012` `IN_PROGRESS`; đã hoàn thành `ULT-001`..`ULT-006` cho R1 Limited Preview)
+- **Bản phát hành hiện có**: `D:\Ultimate Studio\release\r1-limited-preview\UltimateStudio.exe` (`0.1.0-r1-limited-preview`, smoke test `PASS`)
+- **Ngân sách phát sinh được duyệt**: `0 USD` (mặc định; các nguồn `FREE_QUOTA` đã xác minh như Gemini Flash-Lite Free Tier, Gemini TTS Free Tier, Cloudflare Workers AI 10k Neurons/ngày được phép chạy khi người dùng cấp API key mà không tự bật billing)
+- **Trạng thái tích hợp AI**:
+  - R1 Video Shell + Handoff/Import MP4 + DPAPI + Credit Guard: **DONE / REAL**
+  - `ULT-012` (AI Model Center, Smart Credit Manager, Multi-Account Cloudflare/Google/..., Gemini 3.1 Flash-Lite + AI Director): **IN_PROGRESS**
+- **Blocker cho kiểm thử live trên cloud**: Chưa có API key/credentials từ người dùng (`GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, v.v.).

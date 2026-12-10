@@ -2,8 +2,8 @@
 
 - **Ngày cập nhật**: 2026-12-10
 - **Workspace**: `D:\Ultimate Studio` (Git độc lập, không liên hệ project cũ)
-- **Phase hiện tại**: Design (R1)
-- **Task đang thực hiện**: `ULT-003` (`IN_PROGRESS`; đã hoàn tất `ULT-001` và phần xác minh/quyết định chuyển gate của `ULT-002`)
+- **Phase hiện tại**: Implementation (R1)
+- **Task đang thực hiện**: `ULT-004` (`IN_PROGRESS`; đã hoàn tất `ULT-003` Design và chốt stack `.NET 9 WPF + WebView2 + SQLite + DPAPI`)
 - **Ngân sách phát sinh được duyệt**: `0` (không tự bật billing; không chạy job trả phí khi chưa cấp key & duyệt ngân sách POC)
 - **Quyền tự chủ đã cấp**: Lập trình, build, chạy test, sửa lỗi và Git commit local trong `D:\Ultimate Studio` (không push remote).
 - **Trạng thái tích hợp provider**:

@@ -87,9 +87,40 @@ public sealed class VertexVeoAdapter : IVideoProviderAdapter
         }
 
         var url = $"https://{location}-aiplatform.googleapis.com/v1/projects/{projectId}/locations/{location}/publishers/google/models/{model.Id}:predictLongRunning";
+        var instance = new Dictionary<string, object> { ["prompt"] = request.Prompt };
+
+        if (!string.IsNullOrWhiteSpace(request.InputImagePath) && File.Exists(request.InputImagePath))
+        {
+            instance["image"] = await EncodeInlineImageAsync(request.InputImagePath, ct);
+        }
+
+        if (model.SupportsFirstLastFrame && !string.IsNullOrWhiteSpace(request.LastFrameImagePath) && File.Exists(request.LastFrameImagePath))
+        {
+            instance["lastFrame"] = await EncodeInlineImageAsync(request.LastFrameImagePath, ct);
+        }
+
+        if (model.SupportsReferenceToVideo && request.ReferenceImagePaths is { Count: > 0 })
+        {
+            var refs = new List<object>();
+            foreach (var path in request.ReferenceImagePaths.Take(3))
+            {
+                if (!File.Exists(path)) continue;
+                refs.Add(new
+                {
+                    image = await EncodeInlineImageAsync(path, ct),
+                    referenceType = "asset"
+                });
+            }
+
+            if (refs.Count > 0)
+            {
+                instance["referenceImages"] = refs;
+            }
+        }
+
         var payload = new
         {
-            instances = new[] { new { prompt = request.Prompt } },
+            instances = new[] { instance },
             parameters = new
             {
                 aspectRatio = request.AspectRatio,
@@ -242,5 +273,17 @@ public sealed class VertexVeoAdapter : IVideoProviderAdapter
         }
 
         return (scopeNote.Trim(), "us-central1", secret.Trim());
+    }
+
+    private static async Task<object> EncodeInlineImageAsync(string path, CancellationToken ct)
+    {
+        var bytes = await File.ReadAllBytesAsync(path, ct);
+        var ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+        var mime = ext == "png" ? "image/png" : "image/jpeg";
+        return new
+        {
+            bytesBase64Encoded = Convert.ToBase64String(bytes),
+            mimeType = mime
+        };
     }
 }

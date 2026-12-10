@@ -5,16 +5,17 @@ WIP = 1 nhiệm vụ chính. Trạng thái BACKLOG / READY / IN_PROGRESS / TESTI
 | Task | Phase/release | Ưu tiên | Mục tiêu và điều kiện nghiệm thu | Trạng thái |
 |---|---|---|---|---|
 | ULT-001..006 | R0–R1 Limited Preview | P0 | Planning, Analysis, Design, R1 Video Shell, Testing (13/13), Release `r1-limited-preview` | DONE |
-| ULT-012 | Integration/P0-1 | P0 | AI Model Center + Smart Credit (`FREE_QUOTA` ở $0) + Multi-Account + Fallback Router + `Gemini Flash-Lite` + AI Director | DONE |
-| ULT-013 | Integration/P0-2 | P0 | `Gemini TTS` (`gemini-3.8-flash-tts`) + Voice Studio (WAV header wrapper + preview) | DONE |
-| ULT-014 | Integration/P0-3 | P0 | `Cloudflare FLUX.1 Schnell` + Character & Image Studio | DONE |
-| ULT-015 | Integration/P0-4 | P0 | Hoàn thiện Video Adapter (T2V, I2V, First/Last Frame, Ref2V, Native Audio, Polling, Retry, Recovery) | DONE |
-| ULT-016 | Integration/P0-5 | P0 | `FFmpeg` Local Adapter + Auto Editor (ghép clip + audio + SRT + xuất MP4) | DONE |
-| ULT-017 | Testing & Release/P0 | P0 | Kiểm thử hồi quy toàn bộ P0 (19/19 unit + UI smoke PASS), phát hành `p0-ai-integration`; chờ key thật/FFmpeg/UAT để đóng hoàn toàn P0 | IN_PROGRESS |
-| ULT-018 | Integration/P1 | P1 | Nano Banana, Kling nâng cao, Seedance, Wan, FramePack, Gemma, Whisper, VieNeu-TTS (chỉ bắt đầu khi P0 nghiệm thu xong) | BACKLOG |
+| ULT-012..016 | Integration/P0 | P0 | AI Model Center, Smart Credit, Multi-Account, Fallback Router, Flash-Lite, TTS, FLUX, Video Adapters, FFmpeg Auto Editor | DONE |
+| ULT-017 | P0 Live Integration & Acceptance | P0 | Audit P0, cài & test FFmpeg/FFprobe thật, Smart Credit tests, Demo Hài Chó Quê, UI review + screenshots, Release `0.2.1-p0`; chờ live cloud API keys & UAT | IN_PROGRESS |
+| ULT-018 | Integration/P1 | P1 | Nano Banana, Kling nâng cao, Seedance, Wan, FramePack, Gemma, Whisper, VieNeu-TTS (**chỉ mở khi ULT-017 đạt DONE**) | BACKLOG |
 
 ## Chi tiết task hiện tại: ULT-017
-- **Scope**: Tổng kiểm thử hồi quy P0, đóng gói Release `p0-ai-integration`, kiểm thử Desktop UI thật, cập nhật tài liệu SDLC & mở app cho người dùng trải nghiệm; tổng hợp danh sách ngắn các key/công cụ còn thiếu để người dùng cấp nếu muốn test live.
-- **Out-of-scope**: Mở sang P1 (`ULT-018`) khi P0 chưa được nghiệm thu live; tự bật billing hoặc tự tải hàng loạt model nặng.
-- **Dependency**: `ULT-012`..`ULT-016` đã hoàn tất phần code, UI wiring và unit/fault-injection test.
-- **Evidence**: `dotnet test` (19/19 PASS), `tmp/p0-ui-verify.json`, `tmp/p0-rel-ui-verify.json`, [04_IMPLEMENTATION.md](SDLC/04_IMPLEMENTATION.md), [05_TESTING.md](SDLC/05_TESTING.md), [06_DEPLOYMENT.md](SDLC/06_DEPLOYMENT.md).
+- **Đã hoàn thành**:
+  - Audit 15 models / 9 providers theo tài liệu 2026-12-10; sửa sai lệch catalog & adapters.
+  - Cài đặt & kiểm chứng `ffmpeg.exe` + `ffprobe.exe` tại `%LOCALAPPDATA%\UltimateStudio\tools\ffmpeg\`; render & probe MP4 thật đạt chuẩn H.264/AAC 720×1280.
+  - Sửa lỗi UTF-8 BOM ở file `concat` FFmpeg, lỗi `seed` trên FLUX.1, thiếu `lastFrame`/`referenceImages` trên Vertex Veo, và polish UI Auto Editor.
+  - `dotnet test` **23/23 PASS**, Debug & Release `--verify-ui` **PASS**, chụp 7 screenshots thật.
+- **Còn thiếu để chuyển DONE**:
+  - Chạy live các stage `FREE_QUOTA` (`Gemini 3.1 Flash-Lite`, `Gemini 3.8 Flash TTS`, `Cloudflare FLUX.1 Schnell`) khi người dùng nhập key vào app.
+  - Chạy live AI Video Generation (hoặc xác nhận phạm vi R1/P0 khi chưa có key/ngân sách trả phí) và xác nhận UAT của người dùng.
+- **Evidence**: `dotnet test` (23/23 PASS), `tmp/ult017-dbg-verify.json`, `tmp/ult017-rel-verify.json`, `tmp/screenshots/*.png`, [05_TESTING.md](SDLC/05_TESTING.md), [PROVIDERS.md](PROVIDERS.md).

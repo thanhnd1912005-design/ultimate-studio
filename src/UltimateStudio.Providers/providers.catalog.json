@@ -1,5 +1,5 @@
 {
-  "catalogVersion": "2026.12.10-p0",
+  "catalogVersion": "2026.12.10-audit2",
   "providers": [
     {
       "id": "google_ai_studio_text",
@@ -25,18 +25,18 @@
           "supportsAudio": false,
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0,
-          "quotaScope": "Free Tier miễn phí theo rate limit; Paid $0.25/1M in, $1.50/1M out",
+          "quotaScope": "Free Tier đã xác minh (15 RPM, 500 RPD, 250k TPM; dùng được tại VN); Paid $0.25/1M in, $1.50/1M out",
           "lastVerified": "2026-12-10",
           "docUrl": "https://ai.google.dev/gemini-api/docs/models"
         },
         {
           "id": "gemini-3.1-flash-lite-preview",
-          "displayName": "Gemini 3.1 Flash-Lite Preview",
+          "displayName": "Gemini 3.1 Flash-Lite Preview (Đã ngừng 25/05/2026)",
           "taskType": "ScriptPrompt",
           "costSource": "FreeQuota",
-          "isEnabled": true,
+          "isEnabled": false,
           "isDefaultForTask": false,
-          "runtimeStatus": "Unconfigured",
+          "runtimeStatus": "Deprecated",
           "supportsT2V": false,
           "supportsI2V": false,
           "supportedDurationsSec": [],
@@ -45,7 +45,7 @@
           "supportsAudio": false,
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0,
-          "quotaScope": "Free Tier miễn phí theo rate limit",
+          "quotaScope": "Đã ngừng hoạt động từ 25/05/2026 — chuyển sang gemini-3.1-flash-lite",
           "lastVerified": "2026-12-10",
           "docUrl": "https://ai.google.dev/gemini-api/docs/models"
         }
@@ -76,7 +76,7 @@
           "availableVoices": ["Kore", "Puck", "Fenrir", "Leda", "Aoede", "Zephyr"],
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0,
-          "quotaScope": "Free Tier theo rate limit; Paid từ $0.50/1M text, $9.00/1M audio",
+          "quotaScope": "Hỗ trợ tiếng Việt (vi); Free Tier hạn chế chặt RPD (~10 RPD, nên gộp đoạn); Paid từ $0.50/1M text, $9.00/1M audio",
           "lastVerified": "2026-12-10",
           "docUrl": "https://ai.google.dev/gemini-api/docs/pricing"
         },
@@ -97,7 +97,7 @@
           "availableVoices": ["Kore", "Puck", "Fenrir", "Leda", "Aoede"],
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0,
-          "quotaScope": "Free Tier theo rate limit",
+          "quotaScope": "Hỗ trợ tiếng Việt (vi); Free Tier rate-limited",
           "lastVerified": "2026-12-10",
           "docUrl": "https://ai.google.dev/gemini-api/docs/pricing"
         },
@@ -118,7 +118,7 @@
           "availableVoices": ["Kore", "Puck", "Fenrir"],
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0,
-          "quotaScope": "Legacy preview — Google khuyến nghị chuyển sang gemini-3.8-flash-tts",
+          "quotaScope": "Legacy preview — chuyển sang gemini-3.8-flash-tts",
           "lastVerified": "2026-12-10",
           "docUrl": "https://ai.google.dev/gemini-api/docs/models"
         }
@@ -142,13 +142,14 @@
           "runtimeStatus": "Unconfigured",
           "supportsT2V": false,
           "supportsI2V": false,
+          "supportsSeed": false,
           "supportedDurationsSec": [],
           "supportedRatios": ["1:1"],
-          "supportedResolutions": ["512x512", "1024x1024"],
+          "supportedResolutions": ["512x512 (mặc định)"],
           "supportsAudio": false,
           "pricingUnit": "NEURONS",
           "estimatedUnitPrice": 43.2,
-          "quotaScope": "10,000 Neurons/ngày miễn phí (reset 00:00 UTC); ~43 Neurons/ảnh 4 steps",
+          "quotaScope": "Free Tier 10,000 Neurons/ngày (reset 00:00 UTC); chỉ nhận prompt (<=2048 ký tự) + steps (1–8), không hỗ trợ width/height/seed",
           "lastVerified": "2026-12-10",
           "docUrl": "https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/"
         }
@@ -172,15 +173,15 @@
           "runtimeStatus": "Unconfigured",
           "supportsT2V": true,
           "supportsI2V": true,
-          "supportsFirstLastFrame": false,
+          "supportsFirstLastFrame": true,
           "supportsReferenceToVideo": true,
-          "supportedDurationsSec": [4, 6, 8, 10, 15],
+          "supportedDurationsSec": [3, 4, 5, 6, 8, 10, 12, 15],
           "supportedRatios": ["16:9", "9:16"],
-          "supportedResolutions": ["720p"],
+          "supportedResolutions": ["360p", "720p", "1080p", "4K"],
           "supportsAudio": true,
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0.10,
-          "quotaScope": "Paid Tier RPM/TPM (không có Free Tier cho video)",
+          "quotaScope": "Paid Tier bắt buộc (không có Free Tier cho video; $17.50/1M video output tokens ≈ $0.10/s ở 720p)",
           "lastVerified": "2026-12-10",
           "docUrl": "https://ai.google.dev/gemini-api/docs/pricing"
         }
@@ -212,7 +213,7 @@
           "supportsAudio": true,
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0.06,
-          "quotaScope": "Pay-As-You-Go wallet",
+          "quotaScope": "Pay-As-You-Go wallet (gói M Plan không bao gồm H3 video)",
           "lastVerified": "2026-12-10",
           "docUrl": "https://platform.minimax.io"
         },
@@ -234,7 +235,7 @@
           "supportsAudio": true,
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0.08,
-          "quotaScope": "Pay-As-You-Go wallet",
+          "quotaScope": "Pay-As-You-Go wallet (5 ảnh ref đầu miễn phí, ảnh thêm $0.04)",
           "lastVerified": "2026-12-10",
           "docUrl": "https://platform.minimax.io"
         }
@@ -266,13 +267,13 @@
           "supportsAudio": true,
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0.05,
-          "quotaScope": "GCP Project Regional Quota (us-central1)",
+          "quotaScope": "GCP Project + Billing + us-central1",
           "lastVerified": "2026-12-10",
           "docUrl": "https://cloud.google.com/gemini-enterprise-agent-platform/pricing"
         },
         {
-          "id": "veo-3.1-fast-generate-preview",
-          "displayName": "Veo 3.1 Fast",
+          "id": "veo-3.1-fast-generate-001",
+          "displayName": "Veo 3.1 Fast (GA)",
           "taskType": "VideoGeneration",
           "costSource": "PaidApi",
           "isEnabled": true,
@@ -288,7 +289,7 @@
           "supportsAudio": true,
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0.10,
-          "quotaScope": "GCP Project Regional Quota (us-central1)",
+          "quotaScope": "GCP Project + Billing + us-central1",
           "lastVerified": "2026-12-10",
           "docUrl": "https://cloud.google.com/gemini-enterprise-agent-platform/pricing"
         },
@@ -310,7 +311,7 @@
           "supportsAudio": true,
           "pricingUnit": "USD",
           "estimatedUnitPrice": 0.40,
-          "quotaScope": "GCP Project Regional Quota (us-central1)",
+          "quotaScope": "GCP Project + Billing + us-central1",
           "lastVerified": "2026-12-10",
           "docUrl": "https://cloud.google.com/gemini-enterprise-agent-platform/docs/reference/veo"
         }
@@ -321,12 +322,12 @@
       "displayName": "Kling AI Developer API",
       "adapterKind": "kling_ai",
       "integrationMode": "DirectApi",
-      "baseUrl": "https://api.klingai.com",
+      "baseUrl": "https://api-singapore.klingai.com",
       "isEnabled": true,
       "models": [
         {
-          "id": "kling-v2-5",
-          "displayName": "Kling 2.5",
+          "id": "kling-v2-5-turbo",
+          "displayName": "Kling 2.5 Turbo",
           "taskType": "VideoGeneration",
           "costSource": "Unknown",
           "isEnabled": true,
@@ -342,7 +343,7 @@
           "supportsAudio": false,
           "pricingUnit": "UNKNOWN",
           "estimatedUnitPrice": null,
-          "quotaScope": "Prepaid API Resource Pack",
+          "quotaScope": "Prepaid API Resource Pack (Endpoint quốc tế api-singapore.klingai.com)",
           "lastVerified": "2026-12-10",
           "docUrl": "https://kling.ai/dev"
         }
@@ -366,6 +367,8 @@
           "runtimeStatus": "Available",
           "supportsT2V": true,
           "supportsI2V": true,
+          "supportsFirstLastFrame": false,
+          "supportsReferenceToVideo": false,
           "supportedDurationsSec": [4, 6, 8],
           "supportedRatios": ["16:9", "9:16"],
           "supportedResolutions": ["720p", "1080p"],
@@ -388,7 +391,7 @@
       "models": [
         {
           "id": "ffmpeg-cli",
-          "displayName": "FFmpeg Local CLI",
+          "displayName": "FFmpeg & FFprobe Local CLI",
           "taskType": "LocalEditing",
           "costSource": "Local",
           "isEnabled": true,
@@ -402,7 +405,7 @@
           "supportsAudio": true,
           "pricingUnit": "LOCAL",
           "estimatedUnitPrice": 0,
-          "quotaScope": "Xử lý cục bộ không tốn credit API",
+          "quotaScope": "Xử lý cục bộ H.264/AAC/SRT không tốn credit API",
           "lastVerified": "2026-12-10",
           "docUrl": "https://ffmpeg.org/documentation.html"
         }

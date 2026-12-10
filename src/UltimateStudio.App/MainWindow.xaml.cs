@@ -80,7 +80,10 @@ public partial class MainWindow : Window
                 if (verifyArg is not null)
                 {
                     var reportPath = verifyArg["--verify-ui=".Length..].Trim('"');
-                    await RunUiSelfVerificationAsync(core, reportPath);
+                    var shotsArg = Environment.GetCommandLineArgs()
+                        .FirstOrDefault(a => a.StartsWith("--screenshots-dir=", StringComparison.OrdinalIgnoreCase));
+                    var shotsDir = shotsArg?["--screenshots-dir=".Length..].Trim('"');
+                    await RunUiSelfVerificationAsync(core, reportPath, shotsDir);
                 }
             };
 
@@ -97,7 +100,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task RunUiSelfVerificationAsync(CoreWebView2 core, string reportPath)
+    private async Task RunUiSelfVerificationAsync(CoreWebView2 core, string reportPath, string? screenshotsDir = null)
     {
         try
         {
@@ -120,7 +123,6 @@ public partial class MainWindow : Window
                 throw new TimeoutException("WebView2 UI did not finish bootstrap in time.");
             }
 
-            // Step 1: Capture initial state (Budget = $0 FREE, Model Center populated, P0 nav items active)
             var initialRaw = await core.ExecuteScriptAsync("""
                 (() => {
                   const sidebarItems = Array.from(document.querySelectorAll('.nav-item')).map(x => ({
@@ -132,6 +134,8 @@ public partial class MainWindow : Window
                     title: document.title,
                     activeProjectId: window.__studioState?.activeProjectId || null,
                     totalModelsInCatalog: (window.__studioState?.models || []).length,
+                    ffmpegAvailable: !!window.__studioState?.ffmpeg?.available,
+                    ffprobeAvailable: !!window.__studioState?.ffmpeg?.ffprobeAvailable,
                     videoProviderCount: providers.length,
                     videoProviders: providers,
                     initialSubmitDisabled: !!document.getElementById('btn-submit-api')?.disabled,
@@ -145,23 +149,21 @@ public partial class MainWindow : Window
                 """);
             var initialStr = JsonSerializer.Deserialize<string>(initialRaw) ?? "{}";
 
-            // Step 2: Exercise real UI interactions: Model Center save -> create project -> add DPAPI account -> update budget
+            // Create the Vietnamese Comedy Demo project via real UI button.
+            await core.ExecuteScriptAsync("""
+                (() => {
+                  document.querySelector('.nav-item[data-view="projects"]').click();
+                  document.getElementById('btn-create-comedy-demo').click();
+                })()
+                """);
+            await Task.Delay(450);
+
             await core.ExecuteScriptAsync("""
                 (() => {
                   document.querySelector('.nav-item[data-view="model-center"]').click();
                   document.getElementById('mc-model-id').value = 'gemini-3.1-ui-check';
                   document.getElementById('mc-display-name').value = 'UI Check Flash-Lite';
                   document.getElementById('btn-save-model').click();
-                })()
-                """);
-            await Task.Delay(350);
-
-            await core.ExecuteScriptAsync("""
-                (() => {
-                  document.querySelector('.nav-item[data-view="projects"]').click();
-                  document.getElementById('new-project-name').value = 'Dự án P0 UI Test';
-                  document.getElementById('new-project-desc').value = 'Kiểm thử giao diện P0 thật';
-                  document.getElementById('btn-create-project').click();
                 })()
                 """);
             await Task.Delay(350);
@@ -196,10 +198,28 @@ public partial class MainWindow : Window
                 """);
             await Task.Delay(350);
 
+            var capturedScreenshots = new List<string>();
+            if (!string.IsNullOrWhiteSpace(screenshotsDir))
+            {
+                Directory.CreateDirectory(screenshotsDir);
+                var viewsToCapture = new[] { "video-pro", "model-center", "ai-director", "image-studio", "voice-studio", "auto-editor", "accounts" };
+                foreach (var view in viewsToCapture)
+                {
+                    await core.ExecuteScriptAsync($"document.querySelector('.nav-item[data-view=\"{view}\"]')?.click();");
+                    await Task.Delay(250);
+                    var shotPath = Path.Combine(screenshotsDir, $"{view}.png");
+                    await using var fs = File.Create(shotPath);
+                    await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, fs);
+                    capturedScreenshots.Add(shotPath);
+                }
+            }
+
             var afterRaw = await core.ExecuteScriptAsync("""
                 (() => JSON.stringify({
-                  activeProjectIdAfterCreate: window.__studioState?.activeProjectId || null,
+                  activeProjectIdAfterDemo: window.__studioState?.activeProjectId || null,
                   projectCount: (window.__studioState?.projects || []).length,
+                  demoCharacterCount: (window.__studioState?.characters || []).length,
+                  demoSceneCount: (window.__studioState?.scenes || []).length,
                   totalModelsAfterAdd: (window.__studioState?.models || []).length,
                   accountCount: (window.__studioState?.accounts || []).length,
                   budgetBadgeAfterUpdate: document.getElementById('budget-summary-badge')?.textContent?.trim() || '',
@@ -217,7 +237,8 @@ public partial class MainWindow : Window
             var combined = JsonSerializer.Serialize(new
             {
                 initial = JsonDocument.Parse(initialStr).RootElement,
-                afterInteractions = JsonDocument.Parse(afterStr).RootElement
+                afterInteractions = JsonDocument.Parse(afterStr).RootElement,
+                screenshots = capturedScreenshots
             }, new JsonSerializerOptions { WriteIndented = true });
 
             var dir = Path.GetDirectoryName(reportPath);

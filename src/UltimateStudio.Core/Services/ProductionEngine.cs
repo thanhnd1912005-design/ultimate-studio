@@ -664,15 +664,38 @@ public sealed class ProductionEngine : IProductionEngine
         if (!string.IsNullOrWhiteSpace(request.SubtitleSrtContent))
         {
             srtPath = Path.Combine(projectAssetDir, $"{assetId}.srt");
-            await File.WriteAllTextAsync(srtPath, request.SubtitleSrtContent, Encoding.UTF8, ct);
+            await File.WriteAllTextAsync(srtPath, request.SubtitleSrtContent, new UTF8Encoding(false), ct);
         }
 
-        var (ok, cmdSummary, err) = await _mediaEditor.RenderVideoAsync(videoPaths, audioPaths, outputPath, srtPath, ct);
+        string? bgmPath = null;
+        if (!string.IsNullOrWhiteSpace(request.BgmAudioAssetId))
+        {
+            var bgmAsset = await _repo.GetAssetAsync(request.BgmAudioAssetId, ct);
+            if (bgmAsset is not null && File.Exists(bgmAsset.FullPath))
+            {
+                bgmPath = bgmAsset.FullPath;
+            }
+        }
+
+        var (ok, cmdSummary, err) = await _mediaEditor.RenderVideoAsync(
+            videoPaths,
+            audioPaths,
+            outputPath,
+            srtPath,
+            bgmPath,
+            request.VoiceVolume,
+            request.BgmVolume,
+            request.TargetWidth,
+            request.TargetHeight,
+            request.TrimStartSec,
+            request.TrimDurationSec,
+            ct);
         if (!ok || !File.Exists(outputPath))
         {
             return new MediaEditResult(false, null, cmdSummary, ErrorCategory.Fatal, err ?? "Xuất MP4 bằng FFmpeg thất bại.");
         }
 
+        var probe = await _mediaEditor.ProbeMediaAsync(outputPath, ct);
         var info = new FileInfo(outputPath);
         var sha = await ComputeFileSha256Async(outputPath, ct);
         var outAsset = new AssetRecord(
@@ -685,11 +708,22 @@ public sealed class ProductionEngine : IProductionEngine
             Sha256: sha,
             SizeBytes: info.Length,
             MimeType: "video/mp4",
-            MetadataJson: JsonSerializer.Serialize(new { request.VideoAssetIds, request.AudioAssetIds, hasSubtitles = srtPath is not null }),
+            MetadataJson: JsonSerializer.Serialize(new
+            {
+                request.VideoAssetIds,
+                request.AudioAssetIds,
+                request.BgmAudioAssetId,
+                hasSubtitles = srtPath is not null,
+                width = probe.Width,
+                height = probe.Height,
+                durationSeconds = probe.DurationSeconds,
+                videoCodec = probe.VideoCodec,
+                audioCodec = probe.AudioCodec
+            }),
             CreatedAt: DateTimeOffset.UtcNow);
         await _repo.SaveAssetAsync(outAsset, ct);
         await _credits.RecordFreeUsageAsync(request.ProjectId, null, "LOCAL", 0m, $"FFmpeg Auto Editor: {safeFileName}", ct);
-        return new MediaEditResult(true, outAsset, cmdSummary, ErrorCategory.None, null);
+        return new MediaEditResult(true, outAsset, cmdSummary, ErrorCategory.None, null, probe);
     }
 
     private async Task<(AccountReference Account, string Secret)> ResolveReadyAccountAsync(string providerId, string accountId, CancellationToken ct)

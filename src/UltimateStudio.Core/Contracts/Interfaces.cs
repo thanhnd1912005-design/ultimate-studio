@@ -71,14 +71,33 @@ public interface IImageProviderAdapter
         CancellationToken ct = default);
 }
 
+public sealed record FfmpegToolStatus(
+    bool FfmpegAvailable,
+    bool FfprobeAvailable,
+    string? FfmpegPath,
+    string? FfprobePath,
+    string VersionLine,
+    IReadOnlyList<string> Encoders,
+    string InstallGuide);
+
 public interface IMediaEditorAdapter
 {
+    void SetCustomFfmpegPath(string? ffmpegExePath);
+    Task<FfmpegToolStatus> GetToolStatusAsync(CancellationToken ct = default);
     Task<(bool Available, string VersionOrReason)> CheckAvailabilityAsync(CancellationToken ct = default);
+    Task<MediaProbeResult> ProbeMediaAsync(string filePath, CancellationToken ct = default);
     Task<(bool Success, string CommandSummary, string? ErrorMessage)> RenderVideoAsync(
         IReadOnlyList<string> videoFilePaths,
         IReadOnlyList<string> audioFilePaths,
         string outputFilePath,
         string? subtitleSrtPath = null,
+        string? bgmAudioPath = null,
+        double voiceVolume = 1.0,
+        double bgmVolume = 0.25,
+        int? targetWidth = null,
+        int? targetHeight = null,
+        double? trimStartSec = null,
+        double? trimDurationSec = null,
         CancellationToken ct = default);
 }
 
@@ -184,6 +203,13 @@ public interface IStudioRepository
 
     Task<IReadOnlyList<SceneDraft>> ListScenesAsync(string projectId, CancellationToken ct = default);
     Task SaveScenesAsync(string projectId, IReadOnlyList<SceneDraft> scenes, CancellationToken ct = default);
+
+    Task<IReadOnlyList<CharacterProfile>> ListCharactersAsync(string projectId, CancellationToken ct = default);
+    Task SaveCharacterAsync(CharacterProfile character, CancellationToken ct = default);
+    Task DeleteCharacterAsync(string characterId, CancellationToken ct = default);
+
+    Task<string?> GetSettingAsync(string key, CancellationToken ct = default);
+    Task SetSettingAsync(string key, string? value, CancellationToken ct = default);
 
     Task<IReadOnlyList<AccountReference>> ListAccountsAsync(string? providerId = null, CancellationToken ct = default);
     Task<AccountReference?> GetAccountAsync(string accountId, CancellationToken ct = default);

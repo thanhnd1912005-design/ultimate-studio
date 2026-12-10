@@ -249,20 +249,36 @@ public sealed class AiModelIntegrationTests : IDisposable
     {
         public string? PickVideoFile() => null;
         public string? PickImageFile() => null;
+        public string? PickExecutableFile(string title, string filter) => null;
         public string? PickSaveMp4File(string suggestedName) => null;
         public void OpenExternalHttpsUrl(string url) { }
     }
 
     private sealed class StubMediaEditor : IMediaEditorAdapter
     {
+        public void SetCustomFfmpegPath(string? ffmpegExePath) { }
+
+        public Task<FfmpegToolStatus> GetToolStatusAsync(CancellationToken ct = default)
+            => Task.FromResult(new FfmpegToolStatus(true, true, "ffmpeg", "ffprobe", "ffmpeg version test-stub", ["libx264", "aac"], ""));
+
         public Task<(bool Available, string VersionOrReason)> CheckAvailabilityAsync(CancellationToken ct = default)
             => Task.FromResult((true, "ffmpeg version test-stub"));
+
+        public Task<MediaProbeResult> ProbeMediaAsync(string filePath, CancellationToken ct = default)
+            => Task.FromResult(new MediaProbeResult(true, filePath, 4.0, 720, 1280, "h264", "aac", new FileInfo(filePath).Length));
 
         public async Task<(bool Success, string CommandSummary, string? ErrorMessage)> RenderVideoAsync(
             IReadOnlyList<string> videoFilePaths,
             IReadOnlyList<string> audioFilePaths,
             string outputFilePath,
             string? subtitleSrtPath = null,
+            string? bgmAudioPath = null,
+            double voiceVolume = 1.0,
+            double bgmVolume = 0.25,
+            int? targetWidth = null,
+            int? targetHeight = null,
+            double? trimStartSec = null,
+            double? trimDurationSec = null,
             CancellationToken ct = default)
         {
             await File.WriteAllBytesAsync(outputFilePath, [0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70], ct);

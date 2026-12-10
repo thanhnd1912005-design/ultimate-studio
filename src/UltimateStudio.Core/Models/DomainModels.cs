@@ -41,7 +41,8 @@ public sealed record ModelCapability(
     ModelRuntimeStatus RuntimeStatus = ModelRuntimeStatus.NotRunLive,
     bool SupportsFirstLastFrame = false,
     bool SupportsReferenceToVideo = false,
-    IReadOnlyList<string>? AvailableVoices = null);
+    IReadOnlyList<string>? AvailableVoices = null,
+    bool SupportsSeed = false);
 
 public sealed record StageRoutingConfig(
     ModelTaskType TaskType,
@@ -209,19 +210,49 @@ public sealed record TtsGenerationResult(
     ErrorCategory ErrorCategory,
     string? ErrorMessage);
 
+public sealed record CharacterProfile(
+    string Id,
+    string ProjectId,
+    string Name,
+    string Role,
+    string AppearanceDescription,
+    string OutfitDescription,
+    string VoiceName,
+    string? ReferenceImageAssetId,
+    DateTimeOffset UpdatedAt);
+
+public sealed record MediaProbeResult(
+    bool Success,
+    string FilePath,
+    double DurationSeconds,
+    int Width,
+    int Height,
+    string VideoCodec,
+    string AudioCodec,
+    long SizeBytes,
+    string? ErrorMessage = null);
+
 public sealed record MediaEditRequest(
     string ProjectId,
     IReadOnlyList<string> VideoAssetIds,
     IReadOnlyList<string> AudioAssetIds,
     string OutputFileName,
-    string? SubtitleSrtContent = null);
+    string? SubtitleSrtContent = null,
+    string? BgmAudioAssetId = null,
+    double VoiceVolume = 1.0,
+    double BgmVolume = 0.25,
+    int? TargetWidth = null,
+    int? TargetHeight = null,
+    double? TrimStartSec = null,
+    double? TrimDurationSec = null);
 
 public sealed record MediaEditResult(
     bool Success,
     AssetRecord? OutputAsset,
     string CommandSummary,
     ErrorCategory ErrorCategory,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    MediaProbeResult? Probe = null);
 
 public sealed record CostEstimate(
     decimal? Amount,

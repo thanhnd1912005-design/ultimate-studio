@@ -237,6 +237,15 @@ h3 { margin: 0 0 8px; font-size: 14px; }
   color: #ffd38a;
   font-size: 12px;
 }
+.alert-ok {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(24, 184, 154, 0.14);
+  border: 1px solid rgba(24, 184, 154, 0.42);
+  color: #54e8cb;
+  font-size: 12px;
+}
 
 .badge {
   font-size: 11px;

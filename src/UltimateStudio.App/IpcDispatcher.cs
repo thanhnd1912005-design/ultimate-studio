@@ -10,6 +10,7 @@ public interface INativeFilePicker
 {
     string? PickVideoFile();
     string? PickImageFile();
+    string? PickExecutableFile(string title, string filter);
     string? PickSaveMp4File(string suggestedName);
     void OpenExternalHttpsUrl(string url);
 }
@@ -48,6 +49,8 @@ public sealed class IpcDispatcher
                 "bootstrap.state" => await GetBootstrapStateAsync(ct),
                 "project.create" => await CreateProjectAsync(payload, ct),
                 "project.select" => await SelectProjectAsync(payload, ct),
+                "project.create_comedy_demo" => await CreateVietnameseComedyDemoAsync(ct),
+
                 "account.save" => await SaveAccountAsync(payload, ct),
                 "account.delete" => await DeleteAccountAsync(payload, ct),
                 "provider.health" => await CheckProviderHealthAsync(payload, ct),
@@ -63,14 +66,14 @@ public sealed class IpcDispatcher
                 // Credit Guard
                 "budget.update" => await UpdateBudgetAsync(payload, ct),
 
-                // AI Director (Script/Prompt)
+                // AI Director & Character Profiles
                 "script.generate" => await GenerateScriptAsync(payload, ct),
                 "scenes.save" => await SaveScenesAsync(payload, ct),
+                "character.save" => await SaveCharacterAsync(payload, ct),
+                "character.delete" => await DeleteCharacterAsync(payload, ct),
 
-                // Image & Character Studio
+                // Image & Voice Studios
                 "image.generate" => await GenerateImageAsync(payload, ct),
-
-                // Voice Studio (TTS)
                 "voice.generate" => await GenerateVoiceAsync(payload, ct),
 
                 // Video PRO
@@ -85,8 +88,11 @@ public sealed class IpcDispatcher
                 "image.pick_reference" => PickReferenceImage(),
                 "asset.export" => await ExportAssetAsync(payload, ct),
 
-                // Auto Editor (FFmpeg)
+                // Auto Editor (FFmpeg + FFprobe)
                 "editor.check_ffmpeg" => await CheckFfmpegAsync(ct),
+                "editor.pick_ffmpeg_path" => await PickFfmpegPathAsync(ct),
+                "editor.set_ffmpeg_path" => await SetFfmpegPathAsync(payload, ct),
+                "editor.probe_media" => await ProbeAssetAsync(payload, ct),
                 "editor.render_mp4" => await RenderAutoEditorAsync(payload, ct),
 
                 _ => throw new InvalidOperationException($"Hành động IPC '{action}' không nằm trong allowlist.")
@@ -125,11 +131,12 @@ public sealed class IpcDispatcher
         var jobs = await _runtime.Repository.ListJobsAsync(_activeProjectId, ct);
         var assets = await _runtime.Repository.ListAssetsAsync(_activeProjectId, ct);
         var scenes = await _runtime.Repository.ListScenesAsync(_activeProjectId, ct);
-        var (ffmpegOk, ffmpegInfo) = await _runtime.MediaEditor.CheckAvailabilityAsync(ct);
+        var characters = await _runtime.Repository.ListCharactersAsync(_activeProjectId, ct);
+        var ffmpegStatus = await _runtime.MediaEditor.GetToolStatusAsync(ct);
 
         return new
         {
-            appVersion = "0.2.0-p0",
+            appVersion = "0.2.1-p0",
             activeProjectId = _activeProjectId,
             dataRoot = _runtime.DataRoot,
             catalogVersion = _runtime.ProviderRegistry.CatalogVersion,
@@ -143,7 +150,17 @@ public sealed class IpcDispatcher
             jobs,
             assets,
             scenes,
-            ffmpeg = new { available = ffmpegOk, info = ffmpegInfo },
+            characters,
+            ffmpeg = new
+            {
+                available = ffmpegStatus.FfmpegAvailable,
+                ffprobeAvailable = ffmpegStatus.FfprobeAvailable,
+                ffmpegPath = ffmpegStatus.FfmpegPath,
+                ffprobePath = ffmpegStatus.FfprobePath,
+                info = ffmpegStatus.VersionLine,
+                encoders = ffmpegStatus.Encoders,
+                installGuide = ffmpegStatus.InstallGuide
+            },
             logs = _runtime.Logger.GetRecentLines(50)
         };
     }
@@ -173,6 +190,85 @@ public sealed class IpcDispatcher
         var project = await _runtime.Repository.GetProjectAsync(projectId, ct)
             ?? throw new InvalidOperationException("Dự án không tồn tại.");
         _activeProjectId = project.Id;
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> CreateVietnameseComedyDemoAsync(CancellationToken ct)
+    {
+        const string demoId = "proj-demo-cho-que";
+        var now = DateTimeOffset.UtcNow;
+        var demoProject = new Project(
+            Id: demoId,
+            Name: "Ultimate Studio — Vietnamese AI Comedy Demo",
+            Description: "Demo 9:16 (36s, 6 cảnh) hài hước về 2 chú chó quê Việt Nam hành xử như người.",
+            DefaultProviderId: "google_ai_studio_text",
+            DefaultAccountId: null,
+            CreatedAt: now,
+            UpdatedAt: now);
+        await _runtime.Repository.SaveProjectAsync(demoProject, ct);
+        await _runtime.CreditManager.GetOrCreatePolicyAsync(demoId, ct);
+
+        // 2 consistent Character Profiles
+        var char1 = new CharacterProfile(
+            Id: "chr-cau-vang",
+            ProjectId: demoId,
+            Name: "Cậu Vàng",
+            Role: "Chú chó vàng quê triết lý, nghiêm túc thái quá",
+            AppearanceDescription: "Vietnamese yellow village dog (chó cỏ lông vàng mượt), expressive eyebrows, standing upright at tea table",
+            OutfitDescription: "Áo bà ba nâu đất sờn vai, khăn rằn vắt cổ",
+            VoiceName: "Fenrir",
+            ReferenceImageAssetId: null,
+            UpdatedAt: now);
+        var char2 = new CharacterProfile(
+            Id: "chr-muc-li",
+            ProjectId: demoId,
+            Name: "Mực Lì",
+            Role: "Chú chó đen lém lỉnh, chuyên phản biện tấu hài",
+            AppearanceDescription: "Black Vietnamese village dog with white paws and floppy ears, mischievous grin",
+            OutfitDescription: "Áo sơ mi hoa cúc cũ, mũ cói nhỏ lệch một bên",
+            VoiceName: "Puck",
+            ReferenceImageAssetId: null,
+            UpdatedAt: now);
+        await _runtime.Repository.SaveCharacterAsync(char1, ct);
+        await _runtime.Repository.SaveCharacterAsync(char2, ct);
+
+        // 6 comedy scenes (6s x 6 = 36s, 9:16 vertical)
+        var scenes = new List<SceneDraft>
+        {
+            new("scn-demo-1", demoId, 1, "Bàn trà đầu ngõ",
+                "9:16 vertical cinematic shot, Vietnamese brick porch at sunrise, yellow dog in brown ao ba ba (Cau Vang) sipping hot tea seriously beside black dog in floral shirt (Muc Li).",
+                "Sáng nay trời se lạnh, làm ngụm trà nóng tính chuyện đại sự đi Mực.",
+                "Cậu Vàng", 6, null, null, null, now),
+            new("scn-demo-2", demoId, 2, "Mực Lì phản biện",
+                "9:16 vertical close-up, black dog Muc Li with crooked straw hat squinting suspiciously while holding a teacup, warm countryside light.",
+                "Đại sự gì nữa? Hôm qua ông bảo canh cổng mà ngủ gật mất tiêu đôi dép của bà Hai!",
+                "Mực Lì", 6, null, null, null, now),
+            new("scn-demo-3", demoId, 3, "Chiến lược giữ thể diện",
+                "9:16 vertical medium shot, yellow dog Cau Vang gesturing dramatically with one paw like a village elder explaining a grand plan.",
+                "Đó là chiến thuật thả mồi nhử! Giờ ta phải chuyển sang sủa theo khung giờ vàng.",
+                "Cậu Vàng", 6, null, null, null, now),
+            new("scn-demo-4", demoId, 4, "Phát hiện xe bán cá",
+                "9:16 vertical dynamic shot, both dogs ears perked up simultaneously looking toward the dusty village alley, comic anticipation.",
+                "Khoan! Nghe tiếng xe cô Tư bán cá khô đầu xóm kìa!",
+                "Mực Lì", 6, null, null, null, now),
+            new("scn-demo-5", demoId, 5, "Quên hết triết lý",
+                "9:16 vertical comic wide shot, both dogs tossing aside their serious tea posture and rushing happily down the sunlit village path.",
+                "Đại sự để chiều tính! Chạy nhanh kẻo hết phần cá nục kho!",
+                "Cậu Vàng", 6, null, null, null, now),
+            new("scn-demo-6", demoId, 6, "Kết thúc hài hước",
+                "9:16 vertical warm ending shot, two dogs sitting side by side satisfied on the porch step, teacup tipped slightly, gentle comedy vibe.",
+                "Ăn no mới có sức làm triết gia cổng xóm chứ ông bạn!",
+                "Mực Lì", 6, null, null, null, now)
+        };
+        await _runtime.Repository.SaveScenesAsync(demoId, scenes, ct);
+
+        // Configure recommended P0 stage routing
+        await _runtime.Repository.SaveStageRoutingAsync(new StageRoutingConfig(ModelTaskType.ScriptPrompt, "google_ai_studio_text", "gemini-3.1-flash-lite", null, null, now), ct);
+        await _runtime.Repository.SaveStageRoutingAsync(new StageRoutingConfig(ModelTaskType.ImageStoryboard, "cloudflare_workers_ai", "@cf/black-forest-labs/flux-1-schnell", null, null, now), ct);
+        await _runtime.Repository.SaveStageRoutingAsync(new StageRoutingConfig(ModelTaskType.VoiceTts, "google_ai_studio_tts", "gemini-3.8-flash-tts", "google_ai_studio_tts", "gemini-3.8-flash-lite-tts", now), ct);
+        await _runtime.Repository.SaveStageRoutingAsync(new StageRoutingConfig(ModelTaskType.VideoGeneration, "gemini_omni", "gemini-omni-1.2-flash", "google_flow_handoff", "google-flow-web", now), ct);
+
+        _activeProjectId = demoId;
         return await GetBootstrapStateAsync(ct);
     }
 
@@ -370,6 +466,15 @@ public sealed class IpcDispatcher
             return new { result = new ProviderHealthResult(providerId, ok, st.ToString(), info, st), state = await GetBootstrapStateAsync(ct) };
         }
 
+        if (model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
+        {
+            return new
+            {
+                result = new ProviderHealthResult(providerId, false, "DEPRECATED", $"Model '{model.Id}' đã ngừng/legacy; hãy dùng model thay thế mới.", ModelRuntimeStatus.Deprecated),
+                state = await GetBootstrapStateAsync(ct)
+            };
+        }
+
         var provider = _runtime.ProviderRegistry.FindProvider(providerId);
         if (provider?.IntegrationMode == IntegrationMode.HandoffOnly)
         {
@@ -496,6 +601,37 @@ public sealed class IpcDispatcher
         return await GetBootstrapStateAsync(ct);
     }
 
+    private async Task<object> SaveCharacterAsync(JsonElement payload, CancellationToken ct)
+    {
+        var id = GetOptionalString(payload, "id");
+        var name = GetRequiredString(payload, "name");
+        var role = GetOptionalString(payload, "role") ?? string.Empty;
+        var appearance = GetRequiredString(payload, "appearanceDescription");
+        var outfit = GetOptionalString(payload, "outfitDescription") ?? string.Empty;
+        var voice = GetOptionalString(payload, "voiceName") ?? "Kore";
+        var refImg = GetOptionalString(payload, "referenceImageAssetId");
+
+        var character = new CharacterProfile(
+            Id: string.IsNullOrWhiteSpace(id) ? $"chr-{Guid.NewGuid():N}"[..12] : id.Trim(),
+            ProjectId: _activeProjectId,
+            Name: name.Trim(),
+            Role: role.Trim(),
+            AppearanceDescription: appearance.Trim(),
+            OutfitDescription: outfit.Trim(),
+            VoiceName: voice.Trim(),
+            ReferenceImageAssetId: refImg,
+            UpdatedAt: DateTimeOffset.UtcNow);
+        await _runtime.Repository.SaveCharacterAsync(character, ct);
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> DeleteCharacterAsync(JsonElement payload, CancellationToken ct)
+    {
+        var id = GetRequiredString(payload, "characterId");
+        await _runtime.Repository.DeleteCharacterAsync(id, ct);
+        return await GetBootstrapStateAsync(ct);
+    }
+
     private async Task<object> GenerateImageAsync(JsonElement payload, CancellationToken ct)
     {
         var req = new ImageGenerationRequest(
@@ -530,8 +666,46 @@ public sealed class IpcDispatcher
 
     private async Task<object> CheckFfmpegAsync(CancellationToken ct)
     {
-        var (ok, info) = await _runtime.MediaEditor.CheckAvailabilityAsync(ct);
-        return new { available = ok, info };
+        var st = await _runtime.MediaEditor.GetToolStatusAsync(ct);
+        return new
+        {
+            available = st.FfmpegAvailable,
+            ffprobeAvailable = st.FfprobeAvailable,
+            ffmpegPath = st.FfmpegPath,
+            ffprobePath = st.FfprobePath,
+            info = st.VersionLine,
+            encoders = st.Encoders,
+            installGuide = st.InstallGuide
+        };
+    }
+
+    private async Task<object> PickFfmpegPathAsync(CancellationToken ct)
+    {
+        var exe = _picker.PickExecutableFile("Chọn ffmpeg.exe", "FFmpeg Executable (ffmpeg.exe)|ffmpeg.exe|All Executables (*.exe)|*.exe");
+        if (string.IsNullOrWhiteSpace(exe))
+        {
+            return new { cancelled = true };
+        }
+
+        _runtime.MediaEditor.SetCustomFfmpegPath(exe);
+        await _runtime.Repository.SetSettingAsync("ffmpeg_custom_path", exe, ct);
+        return new { cancelled = false, path = exe, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> SetFfmpegPathAsync(JsonElement payload, CancellationToken ct)
+    {
+        var exe = GetOptionalString(payload, "path");
+        _runtime.MediaEditor.SetCustomFfmpegPath(exe);
+        await _runtime.Repository.SetSettingAsync("ffmpeg_custom_path", exe, ct);
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> ProbeAssetAsync(JsonElement payload, CancellationToken ct)
+    {
+        var assetId = GetRequiredString(payload, "assetId");
+        var asset = await _runtime.Repository.GetAssetAsync(assetId, ct)
+            ?? throw new InvalidOperationException("Không tìm thấy asset.");
+        return await _runtime.MediaEditor.ProbeMediaAsync(asset.FullPath, ct);
     }
 
     private async Task<object> RenderAutoEditorAsync(JsonElement payload, CancellationToken ct)
@@ -565,7 +739,14 @@ public sealed class IpcDispatcher
             VideoAssetIds: videoIds,
             AudioAssetIds: audioIds,
             OutputFileName: GetOptionalString(payload, "outputFileName") ?? "final_export.mp4",
-            SubtitleSrtContent: GetOptionalString(payload, "subtitleSrtContent"));
+            SubtitleSrtContent: GetOptionalString(payload, "subtitleSrtContent"),
+            BgmAudioAssetId: GetOptionalString(payload, "bgmAudioAssetId"),
+            VoiceVolume: payload.TryGetProperty("voiceVolume", out var vv) ? vv.GetDouble() : 1.0,
+            BgmVolume: payload.TryGetProperty("bgmVolume", out var bv) ? bv.GetDouble() : 0.25,
+            TargetWidth: payload.TryGetProperty("targetWidth", out var tw) && tw.ValueKind == JsonValueKind.Number ? tw.GetInt32() : null,
+            TargetHeight: payload.TryGetProperty("targetHeight", out var th) && th.ValueKind == JsonValueKind.Number ? th.GetInt32() : null,
+            TrimStartSec: payload.TryGetProperty("trimStartSec", out var ts) && ts.ValueKind == JsonValueKind.Number ? ts.GetDouble() : null,
+            TrimDurationSec: payload.TryGetProperty("trimDurationSec", out var td) && td.ValueKind == JsonValueKind.Number ? td.GetDouble() : null);
 
         var res = await _runtime.ProductionEngine.RunAutoEditStageAsync(req, ct);
         return new { result = res, state = await GetBootstrapStateAsync(ct) };
@@ -734,6 +915,17 @@ public sealed class WpfNativeFilePicker : INativeFilePicker
         {
             Title = "Chọn ảnh tham chiếu đầu vào",
             Filter = "Image files (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp",
+            CheckFileExists = true
+        };
+        return dlg.ShowDialog() == true ? dlg.FileName : null;
+    }
+
+    public string? PickExecutableFile(string title, string filter)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = title,
+            Filter = filter,
             CheckFileExists = true
         };
         return dlg.ShowDialog() == true ? dlg.FileName : null;

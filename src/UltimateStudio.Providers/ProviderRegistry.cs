@@ -90,13 +90,14 @@ public sealed class ProviderRegistry : IProviderRegistry
                         var flf = m.TryGetProperty("supportsFirstLastFrame", out var flfEl) && flfEl.GetBoolean();
                         var r2v = m.TryGetProperty("supportsReferenceToVideo", out var r2vEl) && r2vEl.GetBoolean();
                         var voices = ReadStringArray(m, "availableVoices");
+                        var supportsSeed = m.TryGetProperty("supportsSeed", out var ssEl) && ssEl.GetBoolean();
 
                         models.Add(new ModelCapability(
                             modelId, id, modelName, t2v, i2v,
                             durations, ratios, resolutions, audio,
                             pricingUnit, unitPrice, quotaScope, lastVerified, docUrl,
                             taskType, costSource, mEnabled, isDefault, fallbackKey,
-                            runtimeStatus, flf, r2v, voices));
+                            runtimeStatus, flf, r2v, voices, supportsSeed));
                     }
                 }
 

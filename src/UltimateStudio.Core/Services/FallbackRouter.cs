@@ -7,11 +7,13 @@ public sealed class FallbackRouter : IFallbackRouter
 {
     private readonly IProviderRegistry _registry;
     private readonly IAccountManager _accounts;
+    private readonly ICreditManager? _credits;
 
-    public FallbackRouter(IProviderRegistry registry, IAccountManager accounts)
+    public FallbackRouter(IProviderRegistry registry, IAccountManager accounts, ICreditManager? credits = null)
     {
         _registry = registry;
         _accounts = accounts;
+        _credits = credits;
     }
 
     public ErrorCategory ClassifyHttpFailure(int statusCode, string? responseBody)
@@ -64,7 +66,11 @@ public sealed class FallbackRouter : IFallbackRouter
                 Description: "Xác thực thất bại. Vui lòng cập nhật key hợp lệ trong mục Tài khoản & Credit."));
         }
 
-        // Suggest independent configured providers matching the same taskType (never auto-rotate same provider accounts to bypass quota).
+        // Suggest independent configured providers matching the same taskType (never auto-rotate same provider accounts,
+        // and never recommend paid models when project budget is $0 FREE).
+        var budgetSummary = _credits is not null ? await _credits.GetSummaryAsync(projectId, ct) : null;
+        var paidAllowed = budgetSummary is null || (budgetSummary.Mode != BudgetMode.Free && budgetSummary.AvailableUsd > 0m);
+
         var allProviders = _registry.GetProviders();
         var allAccounts = await _accounts.ListAccountsAsync(null, ct);
         foreach (var provider in allProviders)
@@ -80,7 +86,10 @@ public sealed class FallbackRouter : IFallbackRouter
                     string.Equals(a.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase) &&
                     a.Status == AccountStatus.Ready);
                 var matchingModel = _registry.GetModels(provider.Id, taskType)
-                    .FirstOrDefault(m => m.IsEnabled && m.RuntimeStatus != ModelRuntimeStatus.Deprecated);
+                    .FirstOrDefault(m =>
+                        m.IsEnabled &&
+                        m.RuntimeStatus != ModelRuntimeStatus.Deprecated &&
+                        (m.CostSource is CostSourceType.FreeQuota or CostSourceType.Local or CostSourceType.Handoff || paidAllowed));
                 if (readyAccount is not null && matchingModel is not null)
                 {
                     list.Add(new FallbackRecommendation(

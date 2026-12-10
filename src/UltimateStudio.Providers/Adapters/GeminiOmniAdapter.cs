@@ -64,15 +64,21 @@ public sealed class GeminiOmniAdapter : IVideoProviderAdapter
 
         if (!string.IsNullOrWhiteSpace(request.InputImagePath) && File.Exists(request.InputImagePath))
         {
-            var bytes = await File.ReadAllBytesAsync(request.InputImagePath, ct);
-            var ext = Path.GetExtension(request.InputImagePath).TrimStart('.').ToLowerInvariant();
-            var mime = ext == "png" ? "image/png" : "image/jpeg";
-            inputParts.Add(new
+            inputParts.Add(await BuildInlineImagePartAsync(request.InputImagePath, ct));
+        }
+
+        if (model.SupportsFirstLastFrame && !string.IsNullOrWhiteSpace(request.LastFrameImagePath) && File.Exists(request.LastFrameImagePath))
+        {
+            inputParts.Add(await BuildInlineImagePartAsync(request.LastFrameImagePath, ct));
+        }
+
+        if (model.SupportsReferenceToVideo && request.ReferenceImagePaths is { Count: > 0 })
+        {
+            foreach (var refPath in request.ReferenceImagePaths.Take(3))
             {
-                type = "image",
-                data = Convert.ToBase64String(bytes),
-                mime_type = mime
-            });
+                if (!File.Exists(refPath)) continue;
+                inputParts.Add(await BuildInlineImagePartAsync(refPath, ct));
+            }
         }
 
         var payload = new
@@ -196,4 +202,17 @@ public sealed class GeminiOmniAdapter : IVideoProviderAdapter
 
     public Task<bool> CancelAsync(string providerJobId, AccountReference account, string secret, CancellationToken ct = default)
         => Task.FromResult(false);
+
+    private static async Task<object> BuildInlineImagePartAsync(string path, CancellationToken ct)
+    {
+        var bytes = await File.ReadAllBytesAsync(path, ct);
+        var ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+        var mime = ext == "png" ? "image/png" : "image/jpeg";
+        return new
+        {
+            type = "image",
+            data = Convert.ToBase64String(bytes),
+            mime_type = mime
+        };
+    }
 }

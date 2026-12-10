@@ -43,7 +43,7 @@ public sealed class StudioRuntime : IDisposable
         ProviderRegistry = Providers.ProviderRegistry.LoadFromFile(catalogPath, HttpClient);
         AccountManager = new AccountManager(Repository, SecretStore, ProviderRegistry);
         CreditManager = new CreditManager(Repository);
-        FallbackRouter = new FallbackRouter(ProviderRegistry, AccountManager);
+        FallbackRouter = new FallbackRouter(ProviderRegistry, AccountManager, CreditManager);
         MediaEditor = mediaEditor ?? new FfmpegMediaEditorAdapter();
         ProductionEngine = new ProductionEngine(
             Repository,
@@ -84,7 +84,14 @@ public sealed class StudioRuntime : IDisposable
             runtime.ProviderRegistry.UpsertModel(model);
         }
 
-        // Check local FFmpeg availability honestly on startup.
+        // Load optional custom FFmpeg path before checking local tool availability.
+        var customFfmpeg = await runtime.Repository.GetSettingAsync("ffmpeg_custom_path", ct);
+        if (!string.IsNullOrWhiteSpace(customFfmpeg))
+        {
+            runtime.MediaEditor.SetCustomFfmpegPath(customFfmpeg);
+        }
+
+        // Check local FFmpeg/FFprobe availability honestly on startup.
         var (ffmpegOk, _) = await runtime.MediaEditor.CheckAvailabilityAsync(ct);
         runtime.ProviderRegistry.UpdateModelStatus(
             "ffmpeg_local",

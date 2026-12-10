@@ -78,9 +78,12 @@ public sealed class CloudflareFluxAdapter : IImageProviderAdapter
 
         var url = $"{_config.BaseUrl.TrimEnd('/')}/accounts/{Uri.EscapeDataString(accountId)}/ai/run/{model.Id}";
         var steps = Math.Clamp(request.Steps, 1, 8);
-        object payload = request.Seed is int seed
-            ? new { prompt = request.Prompt, steps, seed }
-            : new { prompt = request.Prompt, steps };
+        var promptText = request.Prompt.Length > 2048 ? request.Prompt[..2048] : request.Prompt;
+        // Cloudflare @cf/black-forest-labs/flux-1-schnell only accepts prompt and steps (1-8);
+        // width/height/seed are unsupported per official Workers AI schema.
+        object payload = model.SupportsSeed && request.Seed is int seed
+            ? new { prompt = promptText, steps, seed }
+            : new { prompt = promptText, steps };
 
         try
         {

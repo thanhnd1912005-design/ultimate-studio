@@ -369,6 +369,33 @@
 
   function renderImageStudio() {
     populateStageSelectors('ImageStoryboard', 'img-model', 'img-account');
+    const selectedVal = document.getElementById('img-model').value;
+    const [pid, mid] = selectedVal ? selectedVal.split('::') : ['', ''];
+    const model = state.models.find((m) => m.providerId === pid && m.id === mid);
+    const seedEl = document.getElementById('img-seed');
+    seedEl.disabled = !(model && model.supportsSeed);
+    if (seedEl.disabled) seedEl.value = '';
+    document.getElementById('img-model-note').textContent = model
+      ? `${model.quotaScope} (${model.costSource})`
+      : '';
+
+    const chars = state.characters || [];
+    document.getElementById('characters-list').innerHTML = chars.length
+      ? chars.map((c, idx) => `
+          <div class="list-item">
+            <div class="row-between">
+              <strong>${escapeHtml(c.name)}</strong>
+              <span class="badge badge-muted">Voice: ${escapeHtml(c.voiceName)}</span>
+            </div>
+            <div class="meta-line">${escapeHtml(c.role)} • ${escapeHtml(c.appearanceDescription)} • ${escapeHtml(c.outfitDescription)}</div>
+            <div class="row-gap mt-sm">
+              <button class="btn btn-secondary btn-sm btn-use-char" data-idx="${idx}">Chèn vào Prompt</button>
+              <button class="btn btn-danger btn-sm btn-del-char" data-id="${c.id}">Xóa</button>
+            </div>
+          </div>
+        `).join('')
+      : '<div class="meta-line">Chưa có Character Profile nào.</div>';
+
     const images = (state.assets || []).filter((a) => a.mimeType.startsWith('image/'));
     const imgEl = document.getElementById('img-preview');
     const emptyEl = document.getElementById('img-empty');
@@ -429,12 +456,17 @@
   }
 
   function renderAutoEditor() {
-    const ff = state.ffmpeg || { available: false, info: 'Chưa kiểm tra' };
+    const ff = state.ffmpeg || { available: false, info: 'Chưa kiểm tra', encoders: [] };
     const banner = document.getElementById('ffmpeg-status-banner');
     banner.textContent = ff.available
       ? `FFmpeg sẵn sàng: ${ff.info}`
       : `FFmpeg chưa khả dụng: ${ff.info}`;
-    banner.className = ff.available ? 'badge badge-ok' : 'alert-warn';
+    banner.className = ff.available ? 'alert-ok' : 'alert-warn';
+
+    const detail = document.getElementById('ffmpeg-detail-line');
+    detail.textContent = ff.available
+      ? `FFmpeg: ${ff.ffmpegPath || 'PATH'} | FFprobe: ${ff.ffprobeAvailable ? (ff.ffprobePath || 'PATH') : 'Chưa có'} | Encoders: ${(ff.encoders || []).join(', ')}`
+      : (ff.installGuide || '');
 
     const videos = (state.assets || []).filter((a) => a.mimeType.startsWith('video/'));
     const audios = (state.assets || []).filter((a) => a.mimeType.startsWith('audio/'));
@@ -457,6 +489,12 @@
         `).join('')
       : '<div class="meta-line">Chưa có audio TTS nào.</div>';
 
+    const bgmSel = document.getElementById('editor-bgm-select');
+    const prevBgm = bgmSel.value;
+    bgmSel.innerHTML = '<option value="">(Không dùng nhạc nền)</option>' +
+      audios.map((a) => `<option value="${a.id}">${a.id} (${(a.sizeBytes / 1024).toFixed(1)} KB)</option>`).join('');
+    if (prevBgm) bgmSel.value = prevBgm;
+
     const edited = videos.filter((v) => v.originType === 'LocalEdited');
     const player = document.getElementById('editor-preview-player');
     const empty = document.getElementById('editor-empty');
@@ -473,14 +511,40 @@
       <div class="list-item">
         <div class="row-between"><strong>${e.id}</strong><span class="badge badge-ok">MP4 Thành phẩm</span></div>
         <div class="meta-line">${(e.sizeBytes / 1024).toFixed(1)} KB • ${e.relativePath}</div>
-        <button class="btn btn-secondary btn-sm mt-sm btn-export-edited" data-asset-id="${e.id}">Lưu / Xuất MP4...</button>
+        <div class="row-gap mt-sm">
+          <button class="btn btn-secondary btn-sm btn-probe-edited" data-asset-id="${e.id}">Kiểm tra FFprobe</button>
+          <button class="btn btn-secondary btn-sm btn-export-edited" data-asset-id="${e.id}">Lưu / Xuất MP4...</button>
+        </div>
       </div>
     `).join('');
   }
 
+  function updateAccountKeyGuide() {
+    const pid = document.getElementById('acc-provider').value;
+    const guides = {
+      google_ai_studio_text: 'Miễn phí ($0, không cần thẻ): Lấy API Key tại https://aistudio.google.com/apikey (15 RPM, 500 RPD cho gemini-3.1-flash-lite).',
+      google_ai_studio_tts: 'Miễn phí ($0, không cần thẻ): Dùng chung API Key từ https://aistudio.google.com/apikey (hỗ trợ tiếng Việt; giới hạn RPD chặt nên gộp đoạn).',
+      cloudflare_workers_ai: 'Miễn phí 10,000 Neurons/ngày (không cần thẻ): Lấy API Token (quyền Workers AI Read/Edit) tại https://dash.cloudflare.com/profile/api-tokens và điền Account ID vào ô Phạm vi.',
+      gemini_omni: 'Trả phí (Paid Tier): Cần Gemini API Key đã bật Billing tại https://aistudio.google.com/apikey (~$0.10/giây ở 720p).',
+      vertex_veo: 'Trả phí / Trial $300 GCP: Tạo Project + bật Billing tại https://console.cloud.google.com/ rồi nhập JSON {"projectId","location","accessToken"}.',
+      minimax_hailuo: 'Trả phí Pay-As-You-Go: Tạo API Key tại https://platform.minimax.io (~$0.06–$0.13/giây).',
+      kling_ai: 'Trả phí Resource Pack: Tạo API Key tại https://kling.ai/dev/api-key (endpoint api-singapore.klingai.com).',
+      google_flow_handoff: 'Dự phòng thủ công (không có API): Đăng nhập web tại https://labs.google/fx/tools/flow và nhập MP4 thủ công.',
+      ffmpeg_local: 'Công cụ local ($0): Không cần API key; cài ffmpeg.exe vào %LOCALAPPDATA%\\UltimateStudio\\tools\\ffmpeg\\.'
+    };
+    const allowedModels = state.models.filter((m) => m.providerId === pid && m.isEnabled);
+    const modelText = allowedModels.map((m) => `${m.displayName} [${m.costSource}]`).join(', ');
+    document.getElementById('acc-key-guide').innerHTML =
+      `<strong>Hướng dẫn lấy key chính thức:</strong> ${escapeHtml(guides[pid] || 'Xem tài liệu chính thức của provider.')}<br/><strong>Model hỗ trợ:</strong> ${escapeHtml(modelText || 'Không có')}`;
+  }
+
   function renderAccountsAndBudget() {
-    document.getElementById('acc-provider').innerHTML = state.providers
+    const accProv = document.getElementById('acc-provider');
+    const prevAccProv = accProv.value;
+    accProv.innerHTML = state.providers
       .map((p) => `<option value="${p.id}">${escapeHtml(p.displayName)}</option>`).join('');
+    if (prevAccProv && state.providers.some((p) => p.id === prevAccProv)) accProv.value = prevAccProv;
+    updateAccountKeyGuide();
 
     const accList = document.getElementById('accounts-list');
     accList.innerHTML = state.accounts.length
@@ -707,8 +771,38 @@
     }
   });
 
-  // Image Studio events
-  document.getElementById('img-model').addEventListener('change', () => populateStageSelectors('ImageStoryboard', 'img-model', 'img-account'));
+  // Character & Image Studio events
+  document.getElementById('btn-save-character').addEventListener('click', async () => {
+    try {
+      const next = await sendIpc('character.save', {
+        name: document.getElementById('chr-name').value,
+        role: document.getElementById('chr-role').value,
+        appearanceDescription: document.getElementById('chr-appearance').value,
+        outfitDescription: document.getElementById('chr-outfit').value,
+        voiceName: document.getElementById('chr-voice').value
+      });
+      applyState(next);
+      showToast('Đã lưu Character Profile.');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('characters-list').addEventListener('click', async (e) => {
+    const useBtn = e.target.closest('.btn-use-char');
+    if (useBtn) {
+      const c = state.characters[Number(useBtn.dataset.idx)];
+      const cur = document.getElementById('img-prompt').value.trim();
+      const snippet = `${c.name}: ${c.appearanceDescription}, ${c.outfitDescription}`;
+      document.getElementById('img-prompt').value = cur ? `${cur}\n${snippet}` : snippet;
+      return;
+    }
+    const delBtn = e.target.closest('.btn-del-char');
+    if (delBtn) {
+      applyState(await sendIpc('character.delete', { characterId: delBtn.dataset.id }));
+      showToast('Đã xóa Character Profile.');
+    }
+  });
+
+  document.getElementById('img-model').addEventListener('change', renderImageStudio);
   document.getElementById('btn-generate-image').addEventListener('click', async () => {
     try {
       const [pid, mid] = document.getElementById('img-model').value.split('::');
@@ -783,29 +877,64 @@
     const res = await sendIpc('editor.check_ffmpeg');
     state.ffmpeg = res;
     renderAutoEditor();
-    showToast(res.available ? 'FFmpeg sẵn sàng.' : res.info);
+    showToast(res.available ? 'FFmpeg & FFprobe sẵn sàng.' : res.info);
+  });
+
+  document.getElementById('btn-pick-ffmpeg').addEventListener('click', async () => {
+    const res = await sendIpc('editor.pick_ffmpeg_path');
+    if (!res.cancelled) {
+      applyState(res.state);
+      showToast(`Đã cấu hình FFmpeg: ${res.path}`);
+    }
   });
 
   document.getElementById('btn-render-mp4').addEventListener('click', async () => {
     try {
       const videoAssetIds = Array.from(document.querySelectorAll('.ed-vid-check:checked')).map((c) => c.value);
       const audioAssetIds = Array.from(document.querySelectorAll('.ed-aud-check:checked')).map((c) => c.value);
+      const ratioVal = document.getElementById('editor-ratio-preset').value;
+      const [tw, th] = ratioVal ? ratioVal.split('x').map(Number) : [null, null];
+      const ts = document.getElementById('editor-trim-start').value;
+      const td = document.getElementById('editor-trim-dur').value;
+
       document.getElementById('editor-status-msg').textContent = 'Đang dựng MP4 bằng FFmpeg...';
       const res = await sendIpc('editor.render_mp4', {
         videoAssetIds,
         audioAssetIds,
+        bgmAudioAssetId: document.getElementById('editor-bgm-select').value || null,
+        voiceVolume: Number(document.getElementById('editor-voice-vol').value || 1.0),
+        bgmVolume: Number(document.getElementById('editor-bgm-vol').value || 0.25),
+        targetWidth: tw,
+        targetHeight: th,
+        trimStartSec: ts !== '' ? Number(ts) : null,
+        trimDurationSec: td !== '' ? Number(td) : null,
         subtitleSrtContent: document.getElementById('editor-srt').value
       });
       applyState(res.state);
-      document.getElementById('editor-status-msg').textContent = res.result.success
-        ? `Xuất thành công: ${res.result.outputAsset.id}`
-        : `Lỗi: ${res.result.errorMessage}`;
+      if (res.result.success) {
+        document.getElementById('editor-status-msg').textContent = `Xuất thành công: ${res.result.outputAsset.id}`;
+        const p = res.result.probe;
+        if (p && p.success) {
+          document.getElementById('editor-probe-line').textContent =
+            `FFprobe: ${p.width}×${p.height} • ${p.durationSeconds}s • Video: ${p.videoCodec} • Audio: ${p.audioCodec || 'none'} • ${(p.sizeBytes / 1024).toFixed(1)} KB`;
+        }
+      } else {
+        document.getElementById('editor-status-msg').textContent = `Lỗi: ${res.result.errorMessage}`;
+      }
     } catch (err) {
       document.getElementById('editor-status-msg').textContent = err.message;
     }
   });
 
   document.getElementById('edited-assets-list').addEventListener('click', async (e) => {
+    const probeBtn = e.target.closest('.btn-probe-edited');
+    if (probeBtn) {
+      const p = await sendIpc('editor.probe_media', { assetId: probeBtn.dataset.assetId });
+      document.getElementById('editor-probe-line').textContent = p.success
+        ? `FFprobe: ${p.width}×${p.height} • ${p.durationSeconds}s • Video: ${p.videoCodec} • Audio: ${p.audioCodec || 'none'}`
+        : `FFprobe lỗi: ${p.errorMessage}`;
+      return;
+    }
     const btn = e.target.closest('.btn-export-edited');
     if (!btn) return;
     const res = await sendIpc('asset.export', { assetId: btn.dataset.assetId });
@@ -936,6 +1065,7 @@
   });
 
   // Accounts & Budget & Projects
+  document.getElementById('acc-provider').addEventListener('change', updateAccountKeyGuide);
   document.getElementById('btn-save-account').addEventListener('click', async () => {
     try {
       const next = await sendIpc('account.save', {
@@ -989,6 +1119,15 @@
       applyState(next);
       setActiveView('video-pro');
       showToast('Đã tạo và chuyển sang dự án mới.');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-create-comedy-demo').addEventListener('click', async () => {
+    try {
+      const next = await sendIpc('project.create_comedy_demo');
+      applyState(next);
+      setActiveView('ai-director');
+      showToast('Đã tạo Project Demo: Hài Chó Quê (9:16, 6 cảnh, 2 nhân vật).');
     } catch (err) { showToast(err.message); }
   });
 

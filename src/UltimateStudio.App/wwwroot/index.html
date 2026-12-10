@@ -195,8 +195,28 @@
       <section id="view-image-studio" class="view">
         <div class="split-grid">
           <div class="panel">
-            <h2>Tạo ảnh &amp; Storyboard (Cloudflare FLUX.1 Schnell)</h2>
-            <p class="meta-line">Free Tier: 10,000 Neurons/ngày (~43 Neurons/ảnh 4 steps). Cần Cloudflare Account ID + API Token.</p>
+            <h2>Character Profile (Nhất quán nhân vật)</h2>
+            <div class="row-2">
+              <div>
+                <label class="field-label" for="chr-name">Tên nhân vật</label>
+                <input id="chr-name" class="input" placeholder="Ví dụ: Cậu Vàng" />
+              </div>
+              <div>
+                <label class="field-label" for="chr-voice">Giọng mặc định</label>
+                <input id="chr-voice" class="input" value="Fenrir" />
+              </div>
+            </div>
+            <label class="field-label" for="chr-role">Vai trò</label>
+            <input id="chr-role" class="input" placeholder="Ví dụ: Chú chó quê triết lý" />
+            <label class="field-label" for="chr-appearance">Mô tả ngoại hình nhất quán</label>
+            <textarea id="chr-appearance" class="input textarea" rows="2" placeholder="Yellow Vietnamese village dog..."></textarea>
+            <label class="field-label" for="chr-outfit">Trang phục / đạo cụ</label>
+            <input id="chr-outfit" class="input" placeholder="Áo bà ba nâu, khăn rằn" />
+            <button id="btn-save-character" type="button" class="btn btn-secondary mt-sm full-width">Lưu Character Profile</button>
+            <div id="characters-list" class="list-stack mt-sm"></div>
+
+            <h2 class="mt-lg">Tạo ảnh &amp; Storyboard (Cloudflare FLUX.1 Schnell)</h2>
+            <p id="img-model-note" class="meta-line">Free Tier: 10,000 Neurons/ngày (~43 Neurons/ảnh 4 steps).</p>
 
             <label class="field-label" for="img-model">Model tạo ảnh</label>
             <select id="img-model" class="input"></select>
@@ -213,12 +233,12 @@
                 <input id="img-steps" type="number" min="1" max="8" value="4" class="input" />
               </div>
               <div>
-                <label class="field-label" for="img-seed">Seed (tùy chọn)</label>
-                <input id="img-seed" type="number" class="input" placeholder="Ngẫu nhiên" />
+                <label class="field-label" for="img-seed">Seed (tùy model)</label>
+                <input id="img-seed" type="number" class="input" placeholder="Không hỗ trợ trên FLUX.1" />
               </div>
             </div>
 
-            <button id="btn-generate-image" type="button" class="btn btn-primary mt-md full-width">Tạo ảnh AI (FLUX.1)</button>
+            <button id="btn-generate-image" type="button" class="btn btn-primary mt-md full-width">Tạo ảnh AI</button>
             <div id="img-status-msg" class="meta-line"></div>
           </div>
 
@@ -390,29 +410,68 @@
       <section id="view-auto-editor" class="view">
         <div class="split-grid">
           <div class="panel">
-            <h2>Auto Editor — Dựng phim FFmpeg Local</h2>
+            <h2>Auto Editor — Dựng phim FFmpeg &amp; FFprobe Local</h2>
             <div id="ffmpeg-status-banner" class="alert-warn">Đang kiểm tra FFmpeg...</div>
-            <button id="btn-check-ffmpeg" type="button" class="btn btn-secondary btn-sm mt-sm">Kiểm tra lại FFmpeg</button>
+            <div id="ffmpeg-detail-line" class="meta-line"></div>
+            <div class="row-2 mt-sm">
+              <button id="btn-check-ffmpeg" type="button" class="btn btn-secondary btn-sm">Kiểm tra lại FFmpeg</button>
+              <button id="btn-pick-ffmpeg" type="button" class="btn btn-secondary btn-sm">Chọn ffmpeg.exe thủ công...</button>
+            </div>
 
             <h3 class="mt-lg">1. Chọn các clip Video (theo thứ tự)</h3>
             <div id="editor-video-picks" class="list-stack"></div>
 
-            <h3 class="mt-lg">2. Chọn Audio lời thoại (tùy chọn)</h3>
+            <h3 class="mt-lg">2. Chọn Audio lời thoại &amp; Nhạc nền</h3>
             <div id="editor-audio-picks" class="list-stack"></div>
+            <label class="field-label" for="editor-bgm-select">Nhạc nền BGM (tùy chọn)</label>
+            <select id="editor-bgm-select" class="input">
+              <option value="">(Không dùng nhạc nền)</option>
+            </select>
+
+            <div class="row-2">
+              <div>
+                <label class="field-label" for="editor-voice-vol">Âm lượng Voice (0.0–3.0)</label>
+                <input id="editor-voice-vol" type="number" step="0.1" min="0" max="3" value="1.0" class="input" />
+              </div>
+              <div>
+                <label class="field-label" for="editor-bgm-vol">Âm lượng Nhạc nền (0.0–2.0)</label>
+                <input id="editor-bgm-vol" type="number" step="0.05" min="0" max="2" value="0.25" class="input" />
+              </div>
+            </div>
+
+            <div class="row-3">
+              <div>
+                <label class="field-label" for="editor-ratio-preset">Khổ xuất</label>
+                <select id="editor-ratio-preset" class="input">
+                  <option value="">Giữ nguyên</option>
+                  <option value="720x1280">9:16 (720×1280)</option>
+                  <option value="1280x720">16:9 (1280×720)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="editor-trim-start">Cắt từ giây</label>
+                <input id="editor-trim-start" type="number" step="0.5" min="0" class="input" placeholder="0" />
+              </div>
+              <div>
+                <label class="field-label" for="editor-trim-dur">Thời lượng (s)</label>
+                <input id="editor-trim-dur" type="number" step="0.5" min="0.5" class="input" placeholder="Hết clip" />
+              </div>
+            </div>
 
             <label class="field-label mt-md" for="editor-srt">Phụ đề SRT (tùy chọn)</label>
-            <textarea id="editor-srt" class="input textarea" rows="4" placeholder="1&#10;00:00:00,000 --> 00:00:04,000&#10;Xin chào mọi người!"></textarea>
+            <textarea id="editor-srt" class="input textarea" rows="4" placeholder="1&#10;00:00:00,000 --> 00:00:06,000&#10;Sáng nay trời se lạnh, làm ngụm trà nóng tính chuyện đại sự đi Mực!"></textarea>
 
-            <button id="btn-render-mp4" type="button" class="btn btn-primary mt-md full-width">Ghép &amp; Xuất MP4 thành phẩm</button>
+            <button id="btn-render-mp4" type="button" class="btn btn-primary mt-md full-width">Ghép &amp; Xuất MP4 H.264/AAC</button>
             <div id="editor-status-msg" class="meta-line"></div>
           </div>
 
           <div class="panel">
-            <h2>Thành phẩm Auto Editor</h2>
+            <h2>Thành phẩm Auto Editor &amp; Kiểm tra FFprobe</h2>
             <div class="video-stage">
               <video id="editor-preview-player" controls class="hidden"></video>
               <div id="editor-empty" class="empty-stage">Chưa có video thành phẩm từ Auto Editor.</div>
             </div>
+            <div id="editor-probe-line" class="meta-line"></div>
             <div id="edited-assets-list" class="list-stack mt-md"></div>
           </div>
         </div>
@@ -427,6 +486,7 @@
 
             <label class="field-label" for="acc-provider">Provider</label>
             <select id="acc-provider" class="input"></select>
+            <div id="acc-key-guide" class="alert-warn mt-sm"></div>
 
             <label class="field-label" for="acc-label">Tên gợi nhớ tài khoản</label>
             <input id="acc-label" class="input" placeholder="Ví dụ: Google AI Studio Free #1" />
@@ -487,6 +547,11 @@
             <label class="field-label" for="new-project-desc">Mô tả</label>
             <textarea id="new-project-desc" class="input textarea" rows="3" placeholder="Ghi chú phạm vi dự án..."></textarea>
             <button id="btn-create-project" type="button" class="btn btn-primary mt-md">Tạo &amp; Mở dự án</button>
+            <div class="card mt-lg">
+              <strong>Dự án kiểm thử mẫu (Task E)</strong>
+              <p class="meta-line">Khởi tạo nhanh <strong>Ultimate Studio — Vietnamese AI Comedy Demo</strong> (9:16, 36s, 6 cảnh, 2 Character Profiles: Cậu Vàng &amp; Mực Lì, cấu hình stage routing).</p>
+              <button id="btn-create-comedy-demo" type="button" class="btn btn-accent mt-sm full-width">Tạo Project Demo: Hài Chó Quê (9:16, 6 cảnh)</button>
+            </div>
           </div>
           <div class="panel">
             <h2>Danh sách dự án (SQLite bền vững)</h2>

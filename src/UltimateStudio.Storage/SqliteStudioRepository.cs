@@ -69,6 +69,17 @@ public sealed class SqliteStudioRepository : IStudioRepository
             }
 
             await ApplyMigrationV2Async(conn, ct);
+            currentVersion = 2;
+        }
+
+        if (currentVersion < 3)
+        {
+            if (File.Exists(_dbPath))
+            {
+                File.Copy(_dbPath, $"{_dbPath}.bak.v{currentVersion}", overwrite: true);
+            }
+
+            await ApplyMigrationV3Async(conn, ct);
         }
     }
 
@@ -276,6 +287,47 @@ public sealed class SqliteStudioRepository : IStudioRepository
         await tx.CommitAsync(ct);
     }
 
+    private static async Task ApplyMigrationV3Async(SqliteConnection conn, CancellationToken ct)
+    {
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+
+        await using (var alter = conn.CreateCommand())
+        {
+            alter.Transaction = tx;
+            alter.CommandText = "ALTER TABLE model_capabilities ADD COLUMN supports_seed INTEGER NOT NULL DEFAULT 0;";
+            await alter.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS characters (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL,
+                appearance_description TEXT NOT NULL,
+                outfit_description TEXT NOT NULL,
+                voice_name TEXT NOT NULL,
+                reference_image_asset_id TEXT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            INSERT INTO schema_migrations (version, name, applied_at)
+            VALUES (3, 'characters_and_app_settings_v3', $now);
+            """;
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
     public async Task<IReadOnlyList<Project>> ListProjectsAsync(CancellationToken ct = default)
     {
         await using var conn = await OpenAsync(ct);
@@ -375,7 +427,7 @@ public sealed class SqliteStudioRepository : IStudioRepository
                    supported_durations_json, supported_ratios_json, supported_resolutions_json,
                    supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url,
                    task_type, cost_source, is_enabled, is_default, fallback_model_key, runtime_status,
-                   supports_first_last_frame, supports_ref2v, voices_json
+                   supports_first_last_frame, supports_ref2v, voices_json, supports_seed
             FROM model_capabilities
             ORDER BY task_type, provider_id, display_name;
             """;
@@ -406,7 +458,8 @@ public sealed class SqliteStudioRepository : IStudioRepository
                 RuntimeStatus: Enum.TryParse<ModelRuntimeStatus>(r.GetString(19), true, out var rs) ? rs : ModelRuntimeStatus.NotRunLive,
                 SupportsFirstLastFrame: r.GetInt32(20) == 1,
                 SupportsReferenceToVideo: r.GetInt32(21) == 1,
-                AvailableVoices: JsonSerializer.Deserialize<List<string>>(r.GetString(22)) ?? []));
+                AvailableVoices: JsonSerializer.Deserialize<List<string>>(r.GetString(22)) ?? [],
+                SupportsSeed: r.GetInt32(23) == 1));
         }
 
         return list;
@@ -564,9 +617,9 @@ public sealed class SqliteStudioRepository : IStudioRepository
                   supported_durations_json, supported_ratios_json, supported_resolutions_json,
                   supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url,
                   task_type, cost_source, is_enabled, is_default, fallback_model_key, runtime_status,
-                  supports_first_last_frame, supports_ref2v, voices_json)
+                  supports_first_last_frame, supports_ref2v, voices_json, supports_seed)
               VALUES ($id, $pid, $dn, $t2v, $i2v, $dur, $rat, $res, $aud, $pu, $up, $qs, $lv, $du,
-                      $tt, $cs, $en, $def, $fb, $rs, $flf, $r2v, $vj)
+                      $tt, $cs, $en, $def, $fb, $rs, $flf, $r2v, $vj, $ss)
               ON CONFLICT(provider_id, id) DO UPDATE SET
                   display_name = excluded.display_name,
                   supports_t2v = excluded.supports_t2v,
@@ -584,7 +637,8 @@ public sealed class SqliteStudioRepository : IStudioRepository
                   cost_source = excluded.cost_source,
                   supports_first_last_frame = excluded.supports_first_last_frame,
                   supports_ref2v = excluded.supports_ref2v,
-                  voices_json = excluded.voices_json;
+                  voices_json = excluded.voices_json,
+                  supports_seed = excluded.supports_seed;
               """
             : """
               INSERT INTO model_capabilities (
@@ -592,9 +646,9 @@ public sealed class SqliteStudioRepository : IStudioRepository
                   supported_durations_json, supported_ratios_json, supported_resolutions_json,
                   supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url,
                   task_type, cost_source, is_enabled, is_default, fallback_model_key, runtime_status,
-                  supports_first_last_frame, supports_ref2v, voices_json)
+                  supports_first_last_frame, supports_ref2v, voices_json, supports_seed)
               VALUES ($id, $pid, $dn, $t2v, $i2v, $dur, $rat, $res, $aud, $pu, $up, $qs, $lv, $du,
-                      $tt, $cs, $en, $def, $fb, $rs, $flf, $r2v, $vj)
+                      $tt, $cs, $en, $def, $fb, $rs, $flf, $r2v, $vj, $ss)
               ON CONFLICT(provider_id, id) DO UPDATE SET
                   display_name = excluded.display_name,
                   supports_t2v = excluded.supports_t2v,
@@ -616,7 +670,8 @@ public sealed class SqliteStudioRepository : IStudioRepository
                   runtime_status = excluded.runtime_status,
                   supports_first_last_frame = excluded.supports_first_last_frame,
                   supports_ref2v = excluded.supports_ref2v,
-                  voices_json = excluded.voices_json;
+                  voices_json = excluded.voices_json,
+                  supports_seed = excluded.supports_seed;
               """;
         cmd.Parameters.AddWithValue("$id", m.Id);
         cmd.Parameters.AddWithValue("$pid", m.ProviderId);
@@ -641,6 +696,94 @@ public sealed class SqliteStudioRepository : IStudioRepository
         cmd.Parameters.AddWithValue("$flf", m.SupportsFirstLastFrame ? 1 : 0);
         cmd.Parameters.AddWithValue("$r2v", m.SupportsReferenceToVideo ? 1 : 0);
         cmd.Parameters.AddWithValue("$vj", JsonSerializer.Serialize(m.AvailableVoices ?? []));
+        cmd.Parameters.AddWithValue("$ss", m.SupportsSeed ? 1 : 0);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<CharacterProfile>> ListCharactersAsync(string projectId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, project_id, name, role, appearance_description, outfit_description, voice_name, reference_image_asset_id, updated_at FROM characters WHERE project_id = $pid ORDER BY name;";
+        cmd.Parameters.AddWithValue("$pid", projectId);
+        var list = new List<CharacterProfile>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new CharacterProfile(
+                Id: r.GetString(0),
+                ProjectId: r.GetString(1),
+                Name: r.GetString(2),
+                Role: r.GetString(3),
+                AppearanceDescription: r.GetString(4),
+                OutfitDescription: r.GetString(5),
+                VoiceName: r.GetString(6),
+                ReferenceImageAssetId: r.IsDBNull(7) ? null : r.GetString(7),
+                UpdatedAt: DateTimeOffset.Parse(r.GetString(8), CultureInfo.InvariantCulture)));
+        }
+
+        return list;
+    }
+
+    public async Task SaveCharacterAsync(CharacterProfile character, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO characters (id, project_id, name, role, appearance_description, outfit_description, voice_name, reference_image_asset_id, updated_at)
+            VALUES ($id, $pid, $name, $role, $app, $out, $voice, $ref, $ua)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                role = excluded.role,
+                appearance_description = excluded.appearance_description,
+                outfit_description = excluded.outfit_description,
+                voice_name = excluded.voice_name,
+                reference_image_asset_id = excluded.reference_image_asset_id,
+                updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$id", character.Id);
+        cmd.Parameters.AddWithValue("$pid", character.ProjectId);
+        cmd.Parameters.AddWithValue("$name", character.Name);
+        cmd.Parameters.AddWithValue("$role", character.Role);
+        cmd.Parameters.AddWithValue("$app", character.AppearanceDescription);
+        cmd.Parameters.AddWithValue("$out", character.OutfitDescription);
+        cmd.Parameters.AddWithValue("$voice", character.VoiceName);
+        cmd.Parameters.AddWithValue("$ref", (object?)character.ReferenceImageAssetId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$ua", character.UpdatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task DeleteCharacterAsync(string characterId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM characters WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", characterId);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<string?> GetSettingAsync(string key, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT value FROM app_settings WHERE key = $k;";
+        cmd.Parameters.AddWithValue("$k", key);
+        var val = await cmd.ExecuteScalarAsync(ct);
+        return val is DBNull or null ? null : Convert.ToString(val, CultureInfo.InvariantCulture);
+    }
+
+    public async Task SetSettingAsync(string key, string? value, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES ($k, $v, $ua)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$k", key);
+        cmd.Parameters.AddWithValue("$v", (object?)value ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$ua", DateTimeOffset.UtcNow.ToString("O"));
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

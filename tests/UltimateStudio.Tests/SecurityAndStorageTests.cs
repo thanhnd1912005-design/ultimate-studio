@@ -101,6 +101,7 @@ public sealed class SecurityAndStorageTests : IDisposable
     {
         public string? PickVideoFile() => null;
         public string? PickImageFile() => null;
+        public string? PickExecutableFile(string title, string filter) => null;
         public string? PickSaveMp4File(string suggestedName) => null;
         public void OpenExternalHttpsUrl(string url) { }
     }

@@ -42,6 +42,7 @@ public sealed class FallbackRouter : IFallbackRouter
         string projectId,
         string failedProviderId,
         ErrorCategory errorCategory,
+        ModelTaskType taskType = ModelTaskType.VideoGeneration,
         CancellationToken ct = default)
     {
         var list = new List<FallbackRecommendation>();
@@ -63,7 +64,7 @@ public sealed class FallbackRouter : IFallbackRouter
                 Description: "Xác thực thất bại. Vui lòng cập nhật key hợp lệ trong mục Tài khoản & Credit."));
         }
 
-        // Suggest independent configured providers (never auto-rotate same provider accounts to bypass quota).
+        // Suggest independent configured providers matching the same taskType (never auto-rotate same provider accounts to bypass quota).
         var allProviders = _registry.GetProviders();
         var allAccounts = await _accounts.ListAccountsAsync(null, ct);
         foreach (var provider in allProviders)
@@ -78,28 +79,32 @@ public sealed class FallbackRouter : IFallbackRouter
                 var readyAccount = allAccounts.FirstOrDefault(a =>
                     string.Equals(a.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase) &&
                     a.Status == AccountStatus.Ready);
-                var firstModel = _registry.GetModels(provider.Id).FirstOrDefault();
-                if (readyAccount is not null && firstModel is not null)
+                var matchingModel = _registry.GetModels(provider.Id, taskType)
+                    .FirstOrDefault(m => m.IsEnabled && m.RuntimeStatus != ModelRuntimeStatus.Deprecated);
+                if (readyAccount is not null && matchingModel is not null)
                 {
                     list.Add(new FallbackRecommendation(
                         ActionCode: "SWITCH_PROVIDER",
-                        Title: $"Chuyển sang {provider.DisplayName} ({firstModel.DisplayName})",
-                        Description: $"Nguồn độc lập đã có tài khoản '{readyAccount.Label}' sẵn sàng (kiểm tra lại ngân sách trước khi gửi).",
+                        Title: $"Chuyển sang {provider.DisplayName} ({matchingModel.DisplayName})",
+                        Description: $"Nguồn độc lập ({matchingModel.CostSource}) đã có tài khoản '{readyAccount.Label}' sẵn sàng.",
                         TargetProviderId: provider.Id,
-                        TargetModelId: firstModel.Id,
+                        TargetModelId: matchingModel.Id,
                         TargetAccountId: readyAccount.Id));
                 }
             }
         }
 
-        var handoffProvider = allProviders.FirstOrDefault(p => p.IntegrationMode == IntegrationMode.HandoffOnly && p.IsEnabled);
-        if (handoffProvider is not null)
+        if (taskType == ModelTaskType.VideoGeneration)
         {
-            list.Add(new FallbackRecommendation(
-                ActionCode: "HANDOFF_IMPORT",
-                Title: $"Dự phòng thủ công: {handoffProvider.DisplayName} + Import MP4",
-                Description: "Mở Google Flow để bạn tự tạo clip bằng credit cá nhân rồi nhập file MP4 thật vào dự án.",
-                TargetProviderId: handoffProvider.Id));
+            var handoffProvider = allProviders.FirstOrDefault(p => p.IntegrationMode == IntegrationMode.HandoffOnly && p.IsEnabled);
+            if (handoffProvider is not null)
+            {
+                list.Add(new FallbackRecommendation(
+                    ActionCode: "HANDOFF_IMPORT",
+                    Title: $"Dự phòng thủ công: {handoffProvider.DisplayName} + Import MP4",
+                    Description: "Mở Google Flow để bạn tự tạo clip bằng credit cá nhân rồi nhập file MP4 thật vào dự án.",
+                    TargetProviderId: handoffProvider.Id));
+            }
         }
 
         return list;

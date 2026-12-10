@@ -3,7 +3,39 @@ namespace UltimateStudio.Core.Models;
 public enum IntegrationMode
 {
     DirectApi,
-    HandoffOnly
+    HandoffOnly,
+    LocalTool
+}
+
+public enum ModelTaskType
+{
+    ScriptPrompt,
+    ImageStoryboard,
+    VideoGeneration,
+    VoiceTts,
+    LocalEditing
+}
+
+public enum ModelRuntimeStatus
+{
+    Available,
+    Unconfigured,
+    QuotaExhausted,
+    Unavailable,
+    Deprecated,
+    Blocked,
+    NotRunLive
+}
+
+public enum CostSourceType
+{
+    FreeQuota,
+    SubscriptionCredit,
+    TrialCredit,
+    PaidApi,
+    Local,
+    Handoff,
+    Unknown
 }
 
 public enum BudgetMode
@@ -34,7 +66,8 @@ public enum OriginType
 {
     ApiGenerated,
     ImportedHandoff,
-    ImportedLocal
+    ImportedLocal,
+    LocalEdited
 }
 
 public enum AccountStatus
@@ -66,7 +99,8 @@ public enum LedgerEntryType
     Reserve,
     Commit,
     Release,
-    LimitChange
+    LimitChange,
+    FreeUsage
 }
 
 public enum EstimateConfidence

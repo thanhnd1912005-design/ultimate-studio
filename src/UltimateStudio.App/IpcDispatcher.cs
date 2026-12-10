@@ -51,7 +51,29 @@ public sealed class IpcDispatcher
                 "account.save" => await SaveAccountAsync(payload, ct),
                 "account.delete" => await DeleteAccountAsync(payload, ct),
                 "provider.health" => await CheckProviderHealthAsync(payload, ct),
+
+                // AI Model Center & Smart Fallback Routing
+                "model.save" => await SaveModelAsync(payload, ct),
+                "model.delete" => await DeleteModelAsync(payload, ct),
+                "model.toggle" => await ToggleModelAsync(payload, ct),
+                "model.set_default" => await SetDefaultModelAsync(payload, ct),
+                "model.test" => await TestModelAccessAsync(payload, ct),
+                "routing.save" => await SaveStageRoutingAsync(payload, ct),
+
+                // Credit Guard
                 "budget.update" => await UpdateBudgetAsync(payload, ct),
+
+                // AI Director (Script/Prompt)
+                "script.generate" => await GenerateScriptAsync(payload, ct),
+                "scenes.save" => await SaveScenesAsync(payload, ct),
+
+                // Image & Character Studio
+                "image.generate" => await GenerateImageAsync(payload, ct),
+
+                // Voice Studio (TTS)
+                "voice.generate" => await GenerateVoiceAsync(payload, ct),
+
+                // Video PRO
                 "job.estimate" => EstimateJob(payload),
                 "job.submit_direct" => await SubmitDirectJobAsync(payload, ct),
                 "job.reconcile" => await ReconcileJobAsync(payload, ct),
@@ -62,6 +84,11 @@ public sealed class IpcDispatcher
                 "video.pick_import" => await PickAndImportVideoAsync(payload, ct),
                 "image.pick_reference" => PickReferenceImage(),
                 "asset.export" => await ExportAssetAsync(payload, ct),
+
+                // Auto Editor (FFmpeg)
+                "editor.check_ffmpeg" => await CheckFfmpegAsync(ct),
+                "editor.render_mp4" => await RenderAutoEditorAsync(payload, ct),
+
                 _ => throw new InvalidOperationException($"Hành động IPC '{action}' không nằm trong allowlist.")
             };
 
@@ -81,6 +108,8 @@ public sealed class IpcDispatcher
 
     private async Task<object> GetBootstrapStateAsync(CancellationToken ct)
     {
+        await _runtime.RefreshModelAccountStatusesAsync(ct);
+
         var projects = await _runtime.Repository.ListProjectsAsync(ct);
         if (projects.All(p => p.Id != _activeProjectId) && projects.Count > 0)
         {
@@ -90,14 +119,17 @@ public sealed class IpcDispatcher
         var providers = _runtime.ProviderRegistry.GetProviders();
         var models = _runtime.ProviderRegistry.GetModels();
         var accounts = await _runtime.AccountManager.ListAccountsAsync(null, ct);
+        var routings = await _runtime.Repository.ListStageRoutingsAsync(ct);
         var budget = await _runtime.CreditManager.GetSummaryAsync(_activeProjectId, ct);
         var ledger = await _runtime.CreditManager.GetLedgerAsync(_activeProjectId, ct);
         var jobs = await _runtime.Repository.ListJobsAsync(_activeProjectId, ct);
         var assets = await _runtime.Repository.ListAssetsAsync(_activeProjectId, ct);
+        var scenes = await _runtime.Repository.ListScenesAsync(_activeProjectId, ct);
+        var (ffmpegOk, ffmpegInfo) = await _runtime.MediaEditor.CheckAvailabilityAsync(ct);
 
         return new
         {
-            appVersion = "0.1.0-r1",
+            appVersion = "0.2.0-p0",
             activeProjectId = _activeProjectId,
             dataRoot = _runtime.DataRoot,
             catalogVersion = _runtime.ProviderRegistry.CatalogVersion,
@@ -105,10 +137,13 @@ public sealed class IpcDispatcher
             providers,
             models,
             accounts,
+            routings,
             budget,
             ledger,
             jobs,
             assets,
+            scenes,
+            ffmpeg = new { available = ffmpegOk, info = ffmpegInfo },
             logs = _runtime.Logger.GetRecentLines(50)
         };
     }
@@ -165,9 +200,245 @@ public sealed class IpcDispatcher
     private async Task<object> CheckProviderHealthAsync(JsonElement payload, CancellationToken ct)
     {
         var providerId = GetRequiredString(payload, "providerId");
-        var adapter = _runtime.ProviderRegistry.FindAdapter(providerId)
+        var videoAdapter = _runtime.ProviderRegistry.FindAdapter(providerId);
+        if (videoAdapter is not null)
+        {
+            return await videoAdapter.HealthAsync(ct);
+        }
+
+        var provider = _runtime.ProviderRegistry.FindProvider(providerId)
             ?? throw new InvalidOperationException($"Provider '{providerId}' chưa đăng ký.");
-        return await adapter.HealthAsync(ct);
+        if (provider.IntegrationMode == IntegrationMode.LocalTool)
+        {
+            var (ok, info) = await _runtime.MediaEditor.CheckAvailabilityAsync(ct);
+            return new ProviderHealthResult(providerId, ok, ok ? "AVAILABLE" : "UNAVAILABLE", info,
+                ok ? ModelRuntimeStatus.Available : ModelRuntimeStatus.Unavailable);
+        }
+
+        var models = _runtime.ProviderRegistry.GetModels(providerId);
+        var accounts = await _runtime.AccountManager.ListAccountsAsync(providerId, ct);
+        var acc = accounts.FirstOrDefault(a => a.Status == AccountStatus.Ready);
+        if (models.Count > 0 && acc is not null)
+        {
+            var secret = await _runtime.AccountManager.ResolveSecretAsync(acc.Id, ct) ?? string.Empty;
+            var textAdapter = _runtime.ProviderRegistry.FindTextAdapter(providerId);
+            if (textAdapter is not null) return await textAdapter.CheckAccountAccessAsync(models[0], acc, secret, ct);
+            var ttsAdapter = _runtime.ProviderRegistry.FindTtsAdapter(providerId);
+            if (ttsAdapter is not null) return await ttsAdapter.CheckAccountAccessAsync(models[0], acc, secret, ct);
+            var imgAdapter = _runtime.ProviderRegistry.FindImageAdapter(providerId);
+            if (imgAdapter is not null) return await imgAdapter.CheckAccountAccessAsync(models[0], acc, secret, ct);
+        }
+
+        return new ProviderHealthResult(providerId, false, "UNCONFIGURED",
+            "Chưa có tài khoản sẵn sàng cho provider này để kiểm tra kết nối.", ModelRuntimeStatus.Unconfigured);
+    }
+
+    private async Task<object> SaveModelAsync(JsonElement payload, CancellationToken ct)
+    {
+        var providerId = GetRequiredString(payload, "providerId");
+        var modelId = GetRequiredString(payload, "id");
+        var displayName = GetRequiredString(payload, "displayName");
+        var taskType = Enum.Parse<ModelTaskType>(GetRequiredString(payload, "taskType"), true);
+        var costSource = Enum.Parse<CostSourceType>(GetOptionalString(payload, "costSource") ?? "PaidApi", true);
+        var pricingUnit = GetOptionalString(payload, "pricingUnit") ?? "USD";
+        decimal? unitPrice = payload.TryGetProperty("estimatedUnitPrice", out var upEl) && upEl.ValueKind == JsonValueKind.Number
+            ? upEl.GetDecimal()
+            : null;
+        var quotaScope = GetOptionalString(payload, "quotaScope") ?? string.Empty;
+        var fallbackKey = GetOptionalString(payload, "fallbackModelKey");
+        var isEnabled = !payload.TryGetProperty("isEnabled", out var enEl) || enEl.GetBoolean();
+        var isDefault = payload.TryGetProperty("isDefaultForTask", out var defEl) && defEl.GetBoolean();
+
+        var existing = _runtime.ProviderRegistry.FindModel(providerId, modelId);
+        var model = existing is not null
+            ? existing with
+            {
+                DisplayName = displayName.Trim(),
+                TaskType = taskType,
+                CostSource = costSource,
+                PricingUnit = pricingUnit,
+                EstimatedUnitPrice = unitPrice,
+                QuotaScope = quotaScope,
+                FallbackModelKey = fallbackKey,
+                IsEnabled = isEnabled,
+                IsDefaultForTask = isDefault
+            }
+            : new ModelCapability(
+                Id: modelId.Trim(),
+                ProviderId: providerId,
+                DisplayName: displayName.Trim(),
+                SupportsT2V: taskType == ModelTaskType.VideoGeneration,
+                SupportsI2V: false,
+                SupportedDurationsSec: taskType == ModelTaskType.VideoGeneration ? [4, 6, 8] : [],
+                SupportedRatios: taskType == ModelTaskType.VideoGeneration ? ["16:9", "9:16"] : [],
+                SupportedResolutions: taskType == ModelTaskType.VideoGeneration ? ["720p"] : [],
+                SupportsAudio: taskType is ModelTaskType.VoiceTts or ModelTaskType.VideoGeneration,
+                PricingUnit: pricingUnit,
+                EstimatedUnitPrice: unitPrice,
+                QuotaScope: quotaScope,
+                LastVerified: DateTimeOffset.UtcNow.ToString("yyyy-MM-dd"),
+                DocUrl: "",
+                TaskType: taskType,
+                CostSource: costSource,
+                IsEnabled: isEnabled,
+                IsDefaultForTask: isDefault,
+                FallbackModelKey: fallbackKey,
+                RuntimeStatus: ModelRuntimeStatus.Unconfigured);
+
+        if (model.IsDefaultForTask)
+        {
+            await ClearOtherDefaultsForTaskAsync(model.TaskType, model.ProviderId, model.Id, ct);
+        }
+
+        _runtime.ProviderRegistry.UpsertModel(model);
+        await _runtime.Repository.SaveModelCapabilityAsync(model, ct);
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task ClearOtherDefaultsForTaskAsync(
+        ModelTaskType taskType,
+        string keepProviderId,
+        string keepModelId,
+        CancellationToken ct)
+    {
+        foreach (var item in _runtime.ProviderRegistry.GetModels(null, taskType))
+        {
+            if (item.IsDefaultForTask &&
+                !(string.Equals(item.ProviderId, keepProviderId, StringComparison.OrdinalIgnoreCase) &&
+                  string.Equals(item.Id, keepModelId, StringComparison.OrdinalIgnoreCase)))
+            {
+                var cleared = item with { IsDefaultForTask = false };
+                _runtime.ProviderRegistry.UpsertModel(cleared);
+                await _runtime.Repository.SaveModelCapabilityAsync(cleared, ct);
+            }
+        }
+    }
+
+    private async Task<object> DeleteModelAsync(JsonElement payload, CancellationToken ct)
+    {
+        var providerId = GetRequiredString(payload, "providerId");
+        var modelId = GetRequiredString(payload, "modelId");
+        _runtime.ProviderRegistry.RemoveModel(providerId, modelId);
+        await _runtime.Repository.DeleteModelCapabilityAsync(providerId, modelId, ct);
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> ToggleModelAsync(JsonElement payload, CancellationToken ct)
+    {
+        var providerId = GetRequiredString(payload, "providerId");
+        var modelId = GetRequiredString(payload, "modelId");
+        var isEnabled = payload.GetProperty("isEnabled").GetBoolean();
+        var model = _runtime.ProviderRegistry.FindModel(providerId, modelId)
+            ?? throw new InvalidOperationException("Model không tồn tại.");
+        var updated = model with { IsEnabled = isEnabled };
+        _runtime.ProviderRegistry.UpsertModel(updated);
+        await _runtime.Repository.SaveModelCapabilityAsync(updated, ct);
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> SetDefaultModelAsync(JsonElement payload, CancellationToken ct)
+    {
+        var providerId = GetRequiredString(payload, "providerId");
+        var modelId = GetRequiredString(payload, "modelId");
+        var target = _runtime.ProviderRegistry.FindModel(providerId, modelId)
+            ?? throw new InvalidOperationException("Model không tồn tại.");
+
+        foreach (var item in _runtime.ProviderRegistry.GetModels(null, target.TaskType))
+        {
+            var next = item with { IsDefaultForTask = item.ProviderId == providerId && item.Id == modelId };
+            _runtime.ProviderRegistry.UpsertModel(next);
+            await _runtime.Repository.SaveModelCapabilityAsync(next, ct);
+        }
+
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> TestModelAccessAsync(JsonElement payload, CancellationToken ct)
+    {
+        var providerId = GetRequiredString(payload, "providerId");
+        var modelId = GetRequiredString(payload, "modelId");
+        var accountId = GetOptionalString(payload, "accountId");
+        var model = _runtime.ProviderRegistry.FindModel(providerId, modelId)
+            ?? throw new InvalidOperationException("Model không tồn tại.");
+
+        if (model.TaskType == ModelTaskType.LocalEditing)
+        {
+            var (ok, info) = await _runtime.MediaEditor.CheckAvailabilityAsync(ct);
+            var st = ok ? ModelRuntimeStatus.Available : ModelRuntimeStatus.Unavailable;
+            _runtime.ProviderRegistry.UpdateModelStatus(providerId, modelId, st);
+            await _runtime.Repository.SaveModelCapabilityAsync(model with { RuntimeStatus = st }, ct);
+            return new { result = new ProviderHealthResult(providerId, ok, st.ToString(), info, st), state = await GetBootstrapStateAsync(ct) };
+        }
+
+        var provider = _runtime.ProviderRegistry.FindProvider(providerId);
+        if (provider?.IntegrationMode == IntegrationMode.HandoffOnly)
+        {
+            return new
+            {
+                result = new ProviderHealthResult(providerId, true, "AVAILABLE", "Handoff thủ công sẵn sàng (không phải API).", ModelRuntimeStatus.Available),
+                state = await GetBootstrapStateAsync(ct)
+            };
+        }
+
+        var accounts = await _runtime.AccountManager.ListAccountsAsync(providerId, ct);
+        var acc = !string.IsNullOrWhiteSpace(accountId)
+            ? accounts.FirstOrDefault(a => a.Id == accountId)
+            : accounts.FirstOrDefault(a => a.Status == AccountStatus.Ready);
+
+        if (acc is null || acc.Status != AccountStatus.Ready)
+        {
+            _runtime.ProviderRegistry.UpdateModelStatus(providerId, modelId, ModelRuntimeStatus.Unconfigured);
+            await _runtime.Repository.SaveModelCapabilityAsync(model with { RuntimeStatus = ModelRuntimeStatus.Unconfigured }, ct);
+            return new
+            {
+                result = new ProviderHealthResult(providerId, false, "UNCONFIGURED", "Chưa có tài khoản/API key cho provider này.", ModelRuntimeStatus.Unconfigured),
+                state = await GetBootstrapStateAsync(ct)
+            };
+        }
+
+        var secret = await _runtime.AccountManager.ResolveSecretAsync(acc.Id, ct) ?? string.Empty;
+        ProviderHealthResult check;
+        if (_runtime.ProviderRegistry.FindTextAdapter(providerId) is { } txt)
+        {
+            check = await txt.CheckAccountAccessAsync(model, acc, secret, ct);
+        }
+        else if (_runtime.ProviderRegistry.FindTtsAdapter(providerId) is { } tts)
+        {
+            check = await tts.CheckAccountAccessAsync(model, acc, secret, ct);
+        }
+        else if (_runtime.ProviderRegistry.FindImageAdapter(providerId) is { } img)
+        {
+            check = await img.CheckAccountAccessAsync(model, acc, secret, ct);
+        }
+        else if (_runtime.ProviderRegistry.FindAdapter(providerId) is { } vid)
+        {
+            check = await vid.HealthAsync(ct);
+            check = check with { SuggestedStatus = check.IsReachable ? ModelRuntimeStatus.NotRunLive : ModelRuntimeStatus.Unavailable };
+        }
+        else
+        {
+            check = new ProviderHealthResult(providerId, false, "UNAVAILABLE", "Chưa có adapter.", ModelRuntimeStatus.Unavailable);
+        }
+
+        var finalStatus = check.SuggestedStatus ?? (check.IsReachable ? ModelRuntimeStatus.Available : ModelRuntimeStatus.Unavailable);
+        _runtime.ProviderRegistry.UpdateModelStatus(providerId, modelId, finalStatus);
+        await _runtime.Repository.SaveModelCapabilityAsync(model with { RuntimeStatus = finalStatus }, ct);
+
+        return new { result = check, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> SaveStageRoutingAsync(JsonElement payload, CancellationToken ct)
+    {
+        var taskType = Enum.Parse<ModelTaskType>(GetRequiredString(payload, "taskType"), true);
+        var primaryProvider = GetRequiredString(payload, "primaryProviderId");
+        var primaryModel = GetRequiredString(payload, "primaryModelId");
+        var fallbackProvider = GetOptionalString(payload, "fallbackProviderId");
+        var fallbackModel = GetOptionalString(payload, "fallbackModelId");
+
+        var routing = new StageRoutingConfig(
+            taskType, primaryProvider, primaryModel, fallbackProvider, fallbackModel, DateTimeOffset.UtcNow);
+        await _runtime.Repository.SaveStageRoutingAsync(routing, ct);
+        return await GetBootstrapStateAsync(ct);
     }
 
     private async Task<object> UpdateBudgetAsync(JsonElement payload, CancellationToken ct)
@@ -180,6 +451,124 @@ public sealed class IpcDispatcher
 
         await _runtime.CreditManager.UpdatePolicyAsync(projectId, mode, limit, allowUnknown, ct);
         return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> GenerateScriptAsync(JsonElement payload, CancellationToken ct)
+    {
+        var req = new ScriptGenerationRequest(
+            ProjectId: GetOptionalString(payload, "projectId") ?? _activeProjectId,
+            ProviderId: GetRequiredString(payload, "providerId"),
+            ModelId: GetRequiredString(payload, "modelId"),
+            AccountId: GetRequiredString(payload, "accountId"),
+            Idea: GetRequiredString(payload, "idea"),
+            Style: GetOptionalString(payload, "style") ?? "Hài hước, gần gũi",
+            TargetSceneCount: payload.TryGetProperty("sceneCount", out var sc) ? sc.GetInt32() : 4,
+            Language: GetOptionalString(payload, "language") ?? "vi");
+
+        var res = await _runtime.ProductionEngine.RunScriptStageAsync(req, ct);
+        return new { result = res, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> SaveScenesAsync(JsonElement payload, CancellationToken ct)
+    {
+        var scenesEl = payload.GetProperty("scenes");
+        var list = new List<SceneDraft>();
+        var idx = 1;
+        foreach (var el in scenesEl.EnumerateArray())
+        {
+            list.Add(new SceneDraft(
+                Id: GetOptionalString(el, "id") ?? $"scn-{Guid.NewGuid():N}"[..14],
+                ProjectId: _activeProjectId,
+                SceneIndex: el.TryGetProperty("sceneIndex", out var si) ? si.GetInt32() : idx,
+                Title: GetOptionalString(el, "title") ?? $"Cảnh {idx}",
+                VisualPrompt: GetOptionalString(el, "visualPrompt") ?? "",
+                Dialogue: GetOptionalString(el, "dialogue") ?? "",
+                Speaker: GetOptionalString(el, "speaker") ?? "Narrator",
+                DurationSec: el.TryGetProperty("durationSec", out var dur) ? dur.GetInt32() : 6,
+                StoryboardAssetId: GetOptionalString(el, "storyboardAssetId"),
+                VideoJobId: GetOptionalString(el, "videoJobId"),
+                AudioAssetId: GetOptionalString(el, "audioAssetId"),
+                UpdatedAt: DateTimeOffset.UtcNow));
+            idx++;
+        }
+
+        await _runtime.Repository.SaveScenesAsync(_activeProjectId, list, ct);
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> GenerateImageAsync(JsonElement payload, CancellationToken ct)
+    {
+        var req = new ImageGenerationRequest(
+            ProjectId: GetOptionalString(payload, "projectId") ?? _activeProjectId,
+            ProviderId: GetRequiredString(payload, "providerId"),
+            ModelId: GetRequiredString(payload, "modelId"),
+            AccountId: GetRequiredString(payload, "accountId"),
+            Prompt: GetRequiredString(payload, "prompt"),
+            Steps: payload.TryGetProperty("steps", out var st) ? st.GetInt32() : 4,
+            Seed: payload.TryGetProperty("seed", out var sd) && sd.ValueKind == JsonValueKind.Number ? sd.GetInt32() : null,
+            SceneId: GetOptionalString(payload, "sceneId"));
+
+        var res = await _runtime.ProductionEngine.RunImageStageAsync(req, ct);
+        return new { result = res, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> GenerateVoiceAsync(JsonElement payload, CancellationToken ct)
+    {
+        var req = new TtsGenerationRequest(
+            ProjectId: GetOptionalString(payload, "projectId") ?? _activeProjectId,
+            ProviderId: GetRequiredString(payload, "providerId"),
+            ModelId: GetRequiredString(payload, "modelId"),
+            AccountId: GetRequiredString(payload, "accountId"),
+            Text: GetRequiredString(payload, "text"),
+            VoiceName: GetOptionalString(payload, "voiceName") ?? "Kore",
+            StyleInstruction: GetOptionalString(payload, "styleInstruction"),
+            SceneId: GetOptionalString(payload, "sceneId"));
+
+        var res = await _runtime.ProductionEngine.RunVoiceStageAsync(req, ct);
+        return new { result = res, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> CheckFfmpegAsync(CancellationToken ct)
+    {
+        var (ok, info) = await _runtime.MediaEditor.CheckAvailabilityAsync(ct);
+        return new { available = ok, info };
+    }
+
+    private async Task<object> RenderAutoEditorAsync(JsonElement payload, CancellationToken ct)
+    {
+        var videoIds = new List<string>();
+        if (payload.TryGetProperty("videoAssetIds", out var vidsEl) && vidsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var v in vidsEl.EnumerateArray())
+            {
+                if (v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString()))
+                {
+                    videoIds.Add(v.GetString()!);
+                }
+            }
+        }
+
+        var audioIds = new List<string>();
+        if (payload.TryGetProperty("audioAssetIds", out var audsEl) && audsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var a in audsEl.EnumerateArray())
+            {
+                if (a.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(a.GetString()))
+                {
+                    audioIds.Add(a.GetString()!);
+                }
+            }
+        }
+
+        var req = new MediaEditRequest(
+            ProjectId: _activeProjectId,
+            VideoAssetIds: videoIds,
+            AudioAssetIds: audioIds,
+            OutputFileName: GetOptionalString(payload, "outputFileName") ?? "final_export.mp4",
+            SubtitleSrtContent: GetOptionalString(payload, "subtitleSrtContent"));
+
+        var res = await _runtime.ProductionEngine.RunAutoEditStageAsync(req, ct);
+        return new { result = res, state = await GetBootstrapStateAsync(ct) };
     }
 
     private object EstimateJob(JsonElement payload)
@@ -196,11 +585,7 @@ public sealed class IpcDispatcher
     {
         var request = ParseVideoRequest(payload);
         var job = await _runtime.ProductionEngine.SubmitDirectJobAsync(request, ct);
-        return new
-        {
-            job,
-            state = await GetBootstrapStateAsync(ct)
-        };
+        return new { job, state = await GetBootstrapStateAsync(ct) };
     }
 
     private async Task<object> ReconcileJobAsync(JsonElement payload, CancellationToken ct)
@@ -222,7 +607,9 @@ public sealed class IpcDispatcher
         var failedProviderId = GetRequiredString(payload, "providerId");
         var catStr = GetOptionalString(payload, "errorCategory") ?? "Fatal";
         var cat = Enum.TryParse<ErrorCategory>(catStr, true, out var parsed) ? parsed : ErrorCategory.Fatal;
-        return await _runtime.FallbackRouter.BuildRecommendationsAsync(_activeProjectId, failedProviderId, cat, ct);
+        var taskType = Enum.TryParse<ModelTaskType>(GetOptionalString(payload, "taskType"), true, out var tt)
+            ? tt : ModelTaskType.VideoGeneration;
+        return await _runtime.FallbackRouter.BuildRecommendationsAsync(_activeProjectId, failedProviderId, cat, taskType, ct);
     }
 
     private object PrepareHandoff(JsonElement payload)
@@ -264,13 +651,7 @@ public sealed class IpcDispatcher
 
         var (job, asset) = await _runtime.ProductionEngine.ImportRealVideoAsync(
             _activeProjectId, picked, originType, promptNote, providerId, ct);
-        return new
-        {
-            cancelled = false,
-            job,
-            asset,
-            state = await GetBootstrapStateAsync(ct)
-        };
+        return new { cancelled = false, job, asset, state = await GetBootstrapStateAsync(ct) };
     }
 
     private object PickReferenceImage()
@@ -304,7 +685,8 @@ public sealed class IpcDispatcher
             DurationSec: payload.TryGetProperty("durationSec", out var d) ? d.GetInt32() : 4,
             AspectRatio: GetOptionalString(payload, "aspectRatio") ?? "16:9",
             Resolution: GetOptionalString(payload, "resolution") ?? "720p",
-            IncludeAudio: !payload.TryGetProperty("includeAudio", out var a) || a.GetBoolean());
+            IncludeAudio: !payload.TryGetProperty("includeAudio", out var a) || a.GetBoolean(),
+            LastFrameImagePath: GetOptionalString(payload, "lastFrameImagePath"));
     }
 
     private static string GetRequiredString(JsonElement payload, string prop)
@@ -350,7 +732,7 @@ public sealed class WpfNativeFilePicker : INativeFilePicker
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "Chọn ảnh tham chiếu đầu vào (I2V)",
+            Title = "Chọn ảnh tham chiếu đầu vào",
             Filter = "Image files (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp",
             CheckFileExists = true
         };

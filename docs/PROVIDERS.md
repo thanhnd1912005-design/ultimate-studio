@@ -1,57 +1,38 @@
 # Nguồn AI, credit và dự phòng
 
-Trạng thái cập nhật ngày **2026-12-10** (sau bước xác minh tài liệu ở `ULT-002`). Chưa có nguồn cloud nào được chạy POC thật trên máy do ngân sách mặc định = `0` và chưa có API key/GCP credentials trong môi trường.
+Trạng thái cập nhật ngày **2026-12-10** (sau đợt triển khai P0 AI Model Integration). Tất cả adapter P0 đã triển khai code + UI + kiểm thử đơn vị/fault-injection; việc chạy live trên cloud đang chờ người dùng cấp API key miễn phí/trả phí tương ứng (`NOT_RUN_LIVE` / `UNCONFIGURED`).
 
-| Công đoạn | Ứng viên chính | Dự phòng |
+| Công đoạn | Ứng viên chính (P0) | Dự phòng |
 |---|---|---|
-| Script/vision | Gemini (cần xác minh model text/vision khi vào R2) | LLM/vision API khác hoặc local phù hợp |
-| Image/reference | Nano Banana / Imagen (cần xác minh khi vào R2) | FLUX hoặc nguồn ảnh hợp lệ khác |
-| Video (tích hợp API thật) | **Gemini Omni 1.2 Flash** (`gemini-omni-1.2-flash`, Interactions API) hoặc **Vertex AI Veo 3.1** (`veo-3.1-generate-001` / Fast / Lite) | **MiniMax Hailuo** (`MiniMax-H3` / `MiniMax-H3-Highspeed`), **Kling AI**; **Import MP4** từ Google Flow handoff |
-| Voice | TTS tiếng Việt phù hợp (xác minh ở R2) | VieNeu-TTS hoặc nguồn TTS hợp lệ khác |
-| Editing | FFmpeg (chưa cài trên máy; đóng gói/cài ở R2) | Phục hồi checkpoint, xuất từng đoạn |
+| Kịch bản / Prompt | **Gemini 3.1 Flash-Lite** (`gemini-3.1-flash-lite`, Free Tier `$0`) | `gemini-3.1-flash-lite-preview` |
+| Giọng AI (TTS) | **Gemini 3.8 Flash TTS** (`gemini-3.8-flash-tts`, Free Tier `$0`) | `gemini-3.8-flash-lite-tts` (`gemini-3.1-flash-tts-preview` đã đánh dấu `Deprecated`) |
+| Tạo ảnh / Storyboard | **FLUX.1 Schnell** (`@cf/black-forest-labs/flux-1-schnell`, Cloudflare 10,000 Neurons/ngày Free) | Nguồn ảnh P1 (mở sau khi P0 đạt) |
+| Video | **Gemini Omni 1.2 Flash**, **MiniMax H3 / Highspeed**, **Vertex AI Veo 3.1 Fast/Lite/Standard** | **Kling AI** (cơ bản) hoặc **Google Flow Handoff + Import MP4** (chỉ là dự phòng thủ công) |
+| Dựng phim & Xuất MP4 | **FFmpeg Local CLI** (`LOCAL`, `$0`) | Xuất/Preview từng clip riêng lẻ |
 
-## Kết quả xác minh video chính & dự phòng (2026-12-10)
-1. **Google Flow (`labs.google/fx` / `flow.google`) — `HANDOFF_ONLY` (Không có API công khai)**
-   - Dùng Flow AI Credits theo tài khoản người dùng (50/ngày miễn phí; Plus +200/tháng; Pro +1.000/tháng; Ultra +10.000–25.000/tháng).
-   - Không có public developer API. Không dùng Flow credit trực tiếp qua API, không trích xuất cookie/scrape.
-   - Cơ chế hợp lệ duy nhất: **Handoff** prompt/reference → mở Flow để người dùng tự tạo → **Import MP4** → tiếp tục dựng. Không tuyên bố đây là tích hợp tạo video trực tiếp.
-2. **Gemini Developer API — Veo 2 / 3 / 3.1 Preview — `RETIRED` (ngừng từ 2026-10-22)**
-   - Các endpoint `veo-3.1-generate-preview`, `veo-3.1-fast-generate-preview`, `veo-3.1-lite-generate-preview` trên Gemini Developer API đã ngừng hoạt động ngày `22/10/2026`.
-3. **Gemini Developer API — `gemini-omni-1.2-flash` — `VERIFIED_DOCS / NO_LOCAL_AUTH`**
-   - URL: `https://ai.google.dev/pricing` (Interactions API `/v1beta/interactions`).
-   - Auth: `GEMINI_API_KEY` (Paid Tier; không hỗ trợ Free Tier cho video; thuê bao AI Pro/Ultra có thể claim credit API hàng tháng trong AI Studio sau khi thiết lập prepay tối thiểu).
-   - Giá: Video output `$17.50 / 1M tokens` (~5.792 tok/s ở 720p ≈ `~$0.10/giây`), Input `$1.50 / 1M tokens`, Text output `$9.00 / 1M tokens`. Clip tối đa 15s + native audio.
-4. **Vertex AI — Veo 3.1 (`veo-3.1-generate-001` GA, Fast/Lite) — `VERIFIED_DOCS / NO_LOCAL_AUTH`**
-   - URL: `https://cloud.google.com/gemini-enterprise-agent-platform/docs/reference/veo` và `https://cloud.google.com/gemini-enterprise-agent-platform/pricing`.
-   - Auth: GCP Project + Billing + OAuth/Service Account (`GOOGLE_APPLICATION_CREDENTIALS`).
-   - Giá: Lite `$0.05–$0.08/s`; Fast `$0.10–$0.30/s`; Standard GA `$0.20/s` (không audio) hoặc `$0.40/s` (720p/1080p có audio) / `$0.60/s` (4K). Chỉ tính phí khi request thành công (`200 OK`). Clip 4/6/8s @ 24fps, 720p/1080p/4K, C2PA.
-5. **MiniMax Hailuo (`MiniMax-H3`, `MiniMax-H3-Highspeed`) — `VERIFIED_DOCS / NO_LOCAL_AUTH`**
-   - URL: `https://platform.minimax.io` (`POST /v1/video_generation`).
-   - Auth: `Bearer <MINIMAX_API_KEY>`, ví Pay-As-You-Go (gói M Plan không bao gồm H3 video).
-   - Giá: `MiniMax-H3` `$0.08/s` (768p), `$0.13/s` (2K); `Highspeed` `$0.06/s` (768p); 5 ảnh reference đầu miễn phí. Clip 4–15s + stereo audio.
-6. **Kling AI (Kling 4.0 / 3.0 / 2.5) — `VERIFIED_DOCS / NO_LOCAL_AUTH`**
-   - URL: `https://kling.ai/dev`.
-   - Auth: API Key + gói Resource Pack nạp trước.
-7. **Local video trên RTX 3050 6GB — `NOT_FEASIBLE` làm nguồn chính**
-   - 6 GB VRAM + ~1.79 GB RAM trống không đáp ứng yêu cầu tạo video AI nhanh, ổn định; giữ kiến trúc Cloud-first.
+## Chi tiết xác minh chính thức (2026-12-10)
+1. **Gemini 3.1 Flash-Lite (`google_ai_studio_text`)** — `https://ai.google.dev/gemini-api/docs/models`, `https://ai.google.dev/gemini-api/docs/pricing`
+   - Model ID: `gemini-3.1-flash-lite`, `gemini-3.1-flash-lite-preview`.
+   - Chi phí: `FREE_QUOTA` (rate-limited Free Tier không cần thẻ); Paid Tier `$0.25/1M` input, `$1.50/1M` output.
+   - Trạng thái trên máy: `UNCONFIGURED` (cần `GEMINI_API_KEY` thêm qua DPAPI trong `Tài khoản & Credit`).
+2. **Gemini TTS (`google_ai_studio_tts`)** — `https://ai.google.dev/gemini-api/docs/models`, `https://ai.google.dev/gemini-api/docs/pricing`
+   - Model ID active: `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`. Lưu ý `gemini-3.1-flash-tts-preview` đã chuyển sang legacy preview (`Deprecated`, tắt mặc định).
+   - Chi phí: `FREE_QUOTA` (rate-limited Free Tier); Paid từ `$0.50–$1.00/1M` text, `$9.00–$20.00/1M` audio (25 tok/giây).
+   - Trạng thái trên máy: `UNCONFIGURED` (cần Google AI Studio API Key).
+3. **Cloudflare Workers AI — FLUX.1 Schnell (`cloudflare_workers_ai`)** — `https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/`, `https://developers.cloudflare.com/workers-ai/platform/pricing/`
+   - Model ID: `@cf/black-forest-labs/flux-1-schnell`, endpoint `/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell`.
+   - Chi phí: `FREE_QUOTA` **10,000 Neurons/ngày** miễn phí (~4.8 Neurons/tile + 9.6 Neurons/step/tile ≈ ~43 Neurons/ảnh 4 steps 512×512). Paid `$0.011 / 1,000 Neurons`.
+   - Trạng thái trên máy: `UNCONFIGURED` (cần Cloudflare `Account ID` + `API Token` quyền Workers AI).
+4. **Video Providers (`gemini_omni`, `minimax_hailuo`, `vertex_veo`, `kling_ai`, `google_flow_handoff`)**:
+   - `gemini-omni-1.2-flash`: Paid Tier (`~$0.10/s` ở 720p, không có Free Tier; Veo preview trên Gemini Developer API đã ngừng ngày `22/10/2026`).
+   - `MiniMax-H3` / `Highspeed`: Pay-As-You-Go (`$0.06–$0.13/s`), hỗ trợ T2V, I2V, First/Last Frame, Ref2V, Stereo Audio.
+   - `Vertex AI Veo 3.1`: `veo-3.1-lite-generate-preview` (`$0.05–$0.08/s`), `fast` (`$0.10–$0.30/s`), `veo-3.1-generate-001` (`$0.20–$0.60/s`), yêu cầu GCP Project + Billing + OAuth access token.
+   - `Google Flow`: `HANDOFF_ONLY` (50 credit/ngày + Plus/Pro/Ultra trên web `labs.google/fx`, không có public API).
+5. **FFmpeg Local (`ffmpeg_local`)**:
+   - `LOCAL` (`$0` API). Trạng thái trên máy hiện tại: `UNAVAILABLE` (chưa cài `ffmpeg.exe`).
 
-Chi tiết bảng xác minh đầy đủ nằm trong [docs/SDLC/02_ANALYSIS.md](SDLC/02_ANALYSIS.md).
-
-## Chính sách tài khoản và ngân sách
-Nhiều tài khoản Google/provider hợp lệ, người dùng chọn tài khoản theo project và quyền của từng tài khoản. Không tự chuyển tài khoản nhằm né quota; có thể chuyển nguồn độc lập đã được duyệt nếu phù hợp điều khoản và mục đích. Không lấy mật khẩu/cookie trái phép. FREE: không phí API mới; ECONOMY: tối ưu credit; BALANCED: cân bằng; QUALITY: chất lượng trong ngân sách. Mặc định không phát sinh phí/credit tiêu hao khi chưa duyệt. Số dư không xác minh được hiển thị UNKNOWN. Guard kiểm tra và giữ chỗ ngân sách trước submit, ghi nhận actual khi có; chặn gửi song song vượt ngân sách.
-
-## Fallback matrix
-| Sự cố | Hành động |
-|---|---|
-| Hết credit/quota | Pause, giữ tiến độ; đề xuất nguồn khác hợp lệ, hoặc đợi reset |
-| Rate limit | Retry-After, backoff có giới hạn, không chuyển tài khoản để né |
-| Timeout sau submit | Reconcile job trước, không gửi trùng |
-| Auth hết hạn | Yêu cầu đăng nhập lại |
-| Model lỗi/ngừng | Chọn nguồn tương thích đã duyệt; kiểm tra character/style/audio |
-| Mất mạng | Checkpoint, tiếp tục phần local độc lập |
-| GPU/ổ đĩa quá tải | Dừng an toàn, không tự xóa, báo lựa chọn |
-| Crash/restart | Resume và reconcile |
-| Cảnh lỗi chất lượng | Chỉ tạo lại cảnh lỗi trong ngân sách |
-| Không nguồn khả dụng | BLOCKED, cho import thủ công; không tạo kết quả giả |
-
-Đổi provider không bảo đảm đồng nhất nhân vật: giữ ảnh, mô tả, trang phục, giọng; yêu cầu duyệt nếu chất lượng hoặc chi phí thay đổi đáng kể. Local video chỉ khả dụng nếu kiểm chứng phần cứng/model và chất lượng, không giả định RTX 3050 đáp ứng.
+## Chính sách tài khoản & ngân sách (Smart Credit Manager)
+- Ngân sách trả phí mặc định = **`0 USD`**.
+- Cho phép chạy các nguồn **`FREE_QUOTA`**, **`LOCAL`**, **`HANDOFF`** ngay cả khi ngân sách USD = `0`.
+- Chặn tuyệt đối **`PAID_API`** và **`UNKNOWN`** khi ngân sách trả phí = `0`.
+- Tách biệt rõ Google Flow credit, Google AI Studio Free Tier / Paid Tier và Vertex AI billing. Không xoay vòng tài khoản để né quota.

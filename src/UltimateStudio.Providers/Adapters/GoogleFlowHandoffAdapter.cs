@@ -35,7 +35,8 @@ public sealed class GoogleFlowHandoffAdapter : IVideoProviderAdapter
 
     public CostEstimate Estimate(VideoGenerationRequest request, ModelCapability model)
         => new(null, "FLOW_CREDITS", EstimateConfidence.Unknown,
-            "Flow credit tiêu hao trực tiếp trên web Google Flow (không trừ qua API của app).");
+            "Flow credit tiêu hao trực tiếp trên web Google Flow (không trừ qua API của app).",
+            CostSourceType.Handoff);
 
     public Task<ProviderQuotaResult> QuotaAsync(AccountReference account, string? secret, CancellationToken ct = default)
         => Task.FromResult(new ProviderQuotaResult(ProviderId, account.Id, false, "UNKNOWN (Xem số dư Flow credits trên labs.google/fx)"));

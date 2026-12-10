@@ -120,7 +120,7 @@ public partial class MainWindow : Window
                 throw new TimeoutException("WebView2 UI did not finish bootstrap in time.");
             }
 
-            // Step 1: Capture initial state (Budget = $0 FREE, R2 items disabled, 5 providers)
+            // Step 1: Capture initial state (Budget = $0 FREE, Model Center populated, P0 nav items active)
             var initialRaw = await core.ExecuteScriptAsync("""
                 (() => {
                   const sidebarItems = Array.from(document.querySelectorAll('.nav-item')).map(x => ({
@@ -131,8 +131,9 @@ public partial class MainWindow : Window
                   return JSON.stringify({
                     title: document.title,
                     activeProjectId: window.__studioState?.activeProjectId || null,
-                    providerCount: providers.length,
-                    providers,
+                    totalModelsInCatalog: (window.__studioState?.models || []).length,
+                    videoProviderCount: providers.length,
+                    videoProviders: providers,
                     initialSubmitDisabled: !!document.getElementById('btn-submit-api')?.disabled,
                     initialBlockReason: document.getElementById('api-block-reason')?.textContent?.trim() || '',
                     handoffEnabled: !document.getElementById('btn-open-flow')?.disabled,
@@ -144,12 +145,22 @@ public partial class MainWindow : Window
                 """);
             var initialStr = JsonSerializer.Deserialize<string>(initialRaw) ?? "{}";
 
-            // Step 2: Exercise real UI interactions: create project -> add DPAPI account -> update budget -> verify submit unlocks
+            // Step 2: Exercise real UI interactions: Model Center save -> create project -> add DPAPI account -> update budget
+            await core.ExecuteScriptAsync("""
+                (() => {
+                  document.querySelector('.nav-item[data-view="model-center"]').click();
+                  document.getElementById('mc-model-id').value = 'gemini-3.1-ui-check';
+                  document.getElementById('mc-display-name').value = 'UI Check Flash-Lite';
+                  document.getElementById('btn-save-model').click();
+                })()
+                """);
+            await Task.Delay(350);
+
             await core.ExecuteScriptAsync("""
                 (() => {
                   document.querySelector('.nav-item[data-view="projects"]').click();
-                  document.getElementById('new-project-name').value = 'Dự án UI Test';
-                  document.getElementById('new-project-desc').value = 'Kiểm thử giao diện thật';
+                  document.getElementById('new-project-name').value = 'Dự án P0 UI Test';
+                  document.getElementById('new-project-desc').value = 'Kiểm thử giao diện P0 thật';
                   document.getElementById('btn-create-project').click();
                 })()
                 """);
@@ -189,12 +200,16 @@ public partial class MainWindow : Window
                 (() => JSON.stringify({
                   activeProjectIdAfterCreate: window.__studioState?.activeProjectId || null,
                   projectCount: (window.__studioState?.projects || []).length,
+                  totalModelsAfterAdd: (window.__studioState?.models || []).length,
                   accountCount: (window.__studioState?.accounts || []).length,
                   budgetBadgeAfterUpdate: document.getElementById('budget-summary-badge')?.textContent?.trim() || '',
                   selectedProvider: document.getElementById('provider-select').value,
                   submitDisabledAfterBudgetAndKey: !!document.getElementById('btn-submit-api')?.disabled,
                   secretInputCleared: document.getElementById('acc-secret').value === '',
-                  estimateText: document.getElementById('estimate-badge')?.textContent?.trim() || ''
+                  estimateText: document.getElementById('estimate-badge')?.textContent?.trim() || '',
+                  aiDirectorModelCount: document.getElementById('dir-model').options.length,
+                  imageStudioModelCount: document.getElementById('img-model').options.length,
+                  voiceStudioModelCount: document.getElementById('tts-model').options.length
                 }))()
                 """);
             var afterStr = JsonSerializer.Deserialize<string>(afterRaw) ?? "{}";

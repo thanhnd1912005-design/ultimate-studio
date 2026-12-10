@@ -32,7 +32,24 @@ public sealed record ModelCapability(
     decimal? EstimatedUnitPrice,
     string QuotaScope,
     string LastVerified,
-    string DocUrl);
+    string DocUrl,
+    ModelTaskType TaskType = ModelTaskType.VideoGeneration,
+    CostSourceType CostSource = CostSourceType.PaidApi,
+    bool IsEnabled = true,
+    bool IsDefaultForTask = false,
+    string? FallbackModelKey = null,
+    ModelRuntimeStatus RuntimeStatus = ModelRuntimeStatus.NotRunLive,
+    bool SupportsFirstLastFrame = false,
+    bool SupportsReferenceToVideo = false,
+    IReadOnlyList<string>? AvailableVoices = null);
+
+public sealed record StageRoutingConfig(
+    ModelTaskType TaskType,
+    string PrimaryProviderId,
+    string PrimaryModelId,
+    string? FallbackProviderId,
+    string? FallbackModelId,
+    DateTimeOffset UpdatedAt);
 
 public sealed record AccountReference(
     string Id,
@@ -115,6 +132,20 @@ public sealed record CheckpointRecord(
     string PayloadJson,
     DateTimeOffset CreatedAt);
 
+public sealed record SceneDraft(
+    string Id,
+    string ProjectId,
+    int SceneIndex,
+    string Title,
+    string VisualPrompt,
+    string Dialogue,
+    string Speaker,
+    int DurationSec,
+    string? StoryboardAssetId,
+    string? VideoJobId,
+    string? AudioAssetId,
+    DateTimeOffset UpdatedAt);
+
 public sealed record VideoGenerationRequest(
     string ProjectId,
     string ProviderId,
@@ -125,19 +156,86 @@ public sealed record VideoGenerationRequest(
     int DurationSec,
     string AspectRatio,
     string Resolution,
-    bool IncludeAudio);
+    bool IncludeAudio,
+    string? LastFrameImagePath = null,
+    IReadOnlyList<string>? ReferenceImagePaths = null);
+
+public sealed record ScriptGenerationRequest(
+    string ProjectId,
+    string ProviderId,
+    string ModelId,
+    string AccountId,
+    string Idea,
+    string Style,
+    int TargetSceneCount,
+    string Language = "vi");
+
+public sealed record ScriptGenerationResult(
+    bool Success,
+    string RawText,
+    IReadOnlyList<SceneDraft> Scenes,
+    ErrorCategory ErrorCategory,
+    string? ErrorMessage);
+
+public sealed record ImageGenerationRequest(
+    string ProjectId,
+    string ProviderId,
+    string ModelId,
+    string AccountId,
+    string Prompt,
+    int Steps = 4,
+    int? Seed = null,
+    string? SceneId = null);
+
+public sealed record ImageGenerationResult(
+    bool Success,
+    AssetRecord? Asset,
+    ErrorCategory ErrorCategory,
+    string? ErrorMessage);
+
+public sealed record TtsGenerationRequest(
+    string ProjectId,
+    string ProviderId,
+    string ModelId,
+    string AccountId,
+    string Text,
+    string VoiceName,
+    string? StyleInstruction = null,
+    string? SceneId = null);
+
+public sealed record TtsGenerationResult(
+    bool Success,
+    AssetRecord? Asset,
+    ErrorCategory ErrorCategory,
+    string? ErrorMessage);
+
+public sealed record MediaEditRequest(
+    string ProjectId,
+    IReadOnlyList<string> VideoAssetIds,
+    IReadOnlyList<string> AudioAssetIds,
+    string OutputFileName,
+    string? SubtitleSrtContent = null);
+
+public sealed record MediaEditResult(
+    bool Success,
+    AssetRecord? OutputAsset,
+    string CommandSummary,
+    ErrorCategory ErrorCategory,
+    string? ErrorMessage);
 
 public sealed record CostEstimate(
     decimal? Amount,
     string Unit,
     EstimateConfidence Confidence,
-    string Note);
+    string Note,
+    CostSourceType CostSource = CostSourceType.PaidApi);
 
 public sealed record ProviderHealthResult(
     string ProviderId,
     bool IsReachable,
     string StatusLabel,
-    string Detail);
+    string Detail,
+    ModelRuntimeStatus? SuggestedStatus = null);
 
 public sealed record ProviderCapabilities(
     string ProviderId,

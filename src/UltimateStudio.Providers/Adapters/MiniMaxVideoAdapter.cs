@@ -77,8 +77,39 @@ public sealed class MiniMaxVideoAdapter : IVideoProviderAdapter
             contentList.Add(new
             {
                 type = "image_url",
+                role = "first_frame",
                 image_url = new { url = $"data:{mime};base64,{Convert.ToBase64String(bytes)}" }
             });
+        }
+
+        if (model.SupportsFirstLastFrame && !string.IsNullOrWhiteSpace(request.LastFrameImagePath) && File.Exists(request.LastFrameImagePath))
+        {
+            var bytes = await File.ReadAllBytesAsync(request.LastFrameImagePath, ct);
+            var ext = Path.GetExtension(request.LastFrameImagePath).TrimStart('.').ToLowerInvariant();
+            var mime = ext == "png" ? "image/png" : "image/jpeg";
+            contentList.Add(new
+            {
+                type = "image_url",
+                role = "last_frame",
+                image_url = new { url = $"data:{mime};base64,{Convert.ToBase64String(bytes)}" }
+            });
+        }
+
+        if (model.SupportsReferenceToVideo && request.ReferenceImagePaths is { Count: > 0 })
+        {
+            foreach (var refPath in request.ReferenceImagePaths.Take(5))
+            {
+                if (!File.Exists(refPath)) continue;
+                var bytes = await File.ReadAllBytesAsync(refPath, ct);
+                var ext = Path.GetExtension(refPath).TrimStart('.').ToLowerInvariant();
+                var mime = ext == "png" ? "image/png" : "image/jpeg";
+                contentList.Add(new
+                {
+                    type = "image_url",
+                    role = "reference",
+                    image_url = new { url = $"data:{mime};base64,{Convert.ToBase64String(bytes)}" }
+                });
+            }
         }
 
         var payload = new

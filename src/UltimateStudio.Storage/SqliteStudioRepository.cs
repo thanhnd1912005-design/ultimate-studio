@@ -57,12 +57,18 @@ public sealed class SqliteStudioRepository : IStudioRepository
         var currentVersion = await GetCurrentSchemaVersionAsync(conn, ct);
         if (currentVersion < 1)
         {
-            if (currentVersion > 0 && File.Exists(_dbPath))
+            await ApplyMigrationV1Async(conn, ct);
+            currentVersion = 1;
+        }
+
+        if (currentVersion < 2)
+        {
+            if (File.Exists(_dbPath))
             {
                 File.Copy(_dbPath, $"{_dbPath}.bak.v{currentVersion}", overwrite: true);
             }
 
-            await ApplyMigrationV1Async(conn, ct);
+            await ApplyMigrationV2Async(conn, ct);
         }
     }
 
@@ -210,6 +216,66 @@ public sealed class SqliteStudioRepository : IStudioRepository
         await tx.CommitAsync(ct);
     }
 
+    private static async Task ApplyMigrationV2Async(SqliteConnection conn, CancellationToken ct)
+    {
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        var alterStatements = new[]
+        {
+            "ALTER TABLE model_capabilities ADD COLUMN task_type TEXT NOT NULL DEFAULT 'VideoGeneration';",
+            "ALTER TABLE model_capabilities ADD COLUMN cost_source TEXT NOT NULL DEFAULT 'PaidApi';",
+            "ALTER TABLE model_capabilities ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1;",
+            "ALTER TABLE model_capabilities ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE model_capabilities ADD COLUMN fallback_model_key TEXT NULL;",
+            "ALTER TABLE model_capabilities ADD COLUMN runtime_status TEXT NOT NULL DEFAULT 'NotRunLive';",
+            "ALTER TABLE model_capabilities ADD COLUMN supports_first_last_frame INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE model_capabilities ADD COLUMN supports_ref2v INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE model_capabilities ADD COLUMN voices_json TEXT NOT NULL DEFAULT '[]';"
+        };
+
+        foreach (var sql in alterStatements)
+        {
+            await using var alterCmd = conn.CreateCommand();
+            alterCmd.Transaction = tx;
+            alterCmd.CommandText = sql;
+            await alterCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS stage_routing (
+                task_type TEXT PRIMARY KEY,
+                primary_provider_id TEXT NOT NULL,
+                primary_model_id TEXT NOT NULL,
+                fallback_provider_id TEXT NULL,
+                fallback_model_id TEXT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS script_scenes (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                scene_index INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                visual_prompt TEXT NOT NULL,
+                dialogue TEXT NOT NULL,
+                speaker TEXT NOT NULL,
+                duration_sec INTEGER NOT NULL,
+                storyboard_asset_id TEXT NULL,
+                video_job_id TEXT NULL,
+                audio_asset_id TEXT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            INSERT INTO schema_migrations (version, name, applied_at)
+            VALUES (2, 'ai_model_center_and_pipeline_v2', $now);
+            """;
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
     public async Task<IReadOnlyList<Project>> ListProjectsAsync(CancellationToken ct = default)
     {
         await using var conn = await OpenAsync(ct);
@@ -294,46 +360,288 @@ public sealed class SqliteStudioRepository : IStudioRepository
 
         foreach (var m in models)
         {
-            await using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO model_capabilities (
-                    id, provider_id, display_name, supports_t2v, supports_i2v,
-                    supported_durations_json, supported_ratios_json, supported_resolutions_json,
-                    supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url)
-                VALUES ($id, $pid, $dn, $t2v, $i2v, $dur, $rat, $res, $aud, $pu, $up, $qs, $lv, $du)
-                ON CONFLICT(provider_id, id) DO UPDATE SET
-                    display_name = excluded.display_name,
-                    supports_t2v = excluded.supports_t2v,
-                    supports_i2v = excluded.supports_i2v,
-                    supported_durations_json = excluded.supported_durations_json,
-                    supported_ratios_json = excluded.supported_ratios_json,
-                    supported_resolutions_json = excluded.supported_resolutions_json,
-                    supports_audio = excluded.supports_audio,
-                    pricing_unit = excluded.pricing_unit,
-                    estimated_unit_price = excluded.estimated_unit_price,
-                    quota_scope = excluded.quota_scope,
-                    last_verified = excluded.last_verified,
-                    doc_url = excluded.doc_url;
-                """;
-            cmd.Parameters.AddWithValue("$id", m.Id);
-            cmd.Parameters.AddWithValue("$pid", m.ProviderId);
-            cmd.Parameters.AddWithValue("$dn", m.DisplayName);
-            cmd.Parameters.AddWithValue("$t2v", m.SupportsT2V ? 1 : 0);
-            cmd.Parameters.AddWithValue("$i2v", m.SupportsI2V ? 1 : 0);
-            cmd.Parameters.AddWithValue("$dur", JsonSerializer.Serialize(m.SupportedDurationsSec));
-            cmd.Parameters.AddWithValue("$rat", JsonSerializer.Serialize(m.SupportedRatios));
-            cmd.Parameters.AddWithValue("$res", JsonSerializer.Serialize(m.SupportedResolutions));
-            cmd.Parameters.AddWithValue("$aud", m.SupportsAudio ? 1 : 0);
-            cmd.Parameters.AddWithValue("$pu", m.PricingUnit);
-            cmd.Parameters.AddWithValue("$up", m.EstimatedUnitPrice is null ? DBNull.Value : (double)m.EstimatedUnitPrice.Value);
-            cmd.Parameters.AddWithValue("$qs", m.QuotaScope);
-            cmd.Parameters.AddWithValue("$lv", m.LastVerified);
-            cmd.Parameters.AddWithValue("$du", m.DocUrl);
-            await cmd.ExecuteNonQueryAsync(ct);
+            await UpsertModelCommandAsync(conn, tx, m, preserveUserOverrides: true, ct);
         }
 
         await tx.CommitAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<ModelCapability>> ListStoredModelsAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, provider_id, display_name, supports_t2v, supports_i2v,
+                   supported_durations_json, supported_ratios_json, supported_resolutions_json,
+                   supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url,
+                   task_type, cost_source, is_enabled, is_default, fallback_model_key, runtime_status,
+                   supports_first_last_frame, supports_ref2v, voices_json
+            FROM model_capabilities
+            ORDER BY task_type, provider_id, display_name;
+            """;
+        var list = new List<ModelCapability>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new ModelCapability(
+                Id: r.GetString(0),
+                ProviderId: r.GetString(1),
+                DisplayName: r.GetString(2),
+                SupportsT2V: r.GetInt32(3) == 1,
+                SupportsI2V: r.GetInt32(4) == 1,
+                SupportedDurationsSec: JsonSerializer.Deserialize<List<int>>(r.GetString(5)) ?? [],
+                SupportedRatios: JsonSerializer.Deserialize<List<string>>(r.GetString(6)) ?? [],
+                SupportedResolutions: JsonSerializer.Deserialize<List<string>>(r.GetString(7)) ?? [],
+                SupportsAudio: r.GetInt32(8) == 1,
+                PricingUnit: r.GetString(9),
+                EstimatedUnitPrice: r.IsDBNull(10) ? null : Convert.ToDecimal(r.GetDouble(10), CultureInfo.InvariantCulture),
+                QuotaScope: r.GetString(11),
+                LastVerified: r.GetString(12),
+                DocUrl: r.GetString(13),
+                TaskType: Enum.TryParse<ModelTaskType>(r.GetString(14), true, out var tt) ? tt : ModelTaskType.VideoGeneration,
+                CostSource: Enum.TryParse<CostSourceType>(r.GetString(15), true, out var cs) ? cs : CostSourceType.PaidApi,
+                IsEnabled: r.GetInt32(16) == 1,
+                IsDefaultForTask: r.GetInt32(17) == 1,
+                FallbackModelKey: r.IsDBNull(18) ? null : r.GetString(18),
+                RuntimeStatus: Enum.TryParse<ModelRuntimeStatus>(r.GetString(19), true, out var rs) ? rs : ModelRuntimeStatus.NotRunLive,
+                SupportsFirstLastFrame: r.GetInt32(20) == 1,
+                SupportsReferenceToVideo: r.GetInt32(21) == 1,
+                AvailableVoices: JsonSerializer.Deserialize<List<string>>(r.GetString(22)) ?? []));
+        }
+
+        return list;
+    }
+
+    public async Task SaveModelCapabilityAsync(ModelCapability model, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        await UpsertModelCommandAsync(conn, tx, model, preserveUserOverrides: false, ct);
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task DeleteModelCapabilityAsync(string providerId, string modelId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM model_capabilities WHERE provider_id = $pid AND id = $id;";
+        cmd.Parameters.AddWithValue("$pid", providerId);
+        cmd.Parameters.AddWithValue("$id", modelId);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<StageRoutingConfig>> ListStageRoutingsAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT task_type, primary_provider_id, primary_model_id, fallback_provider_id, fallback_model_id, updated_at FROM stage_routing;";
+        var list = new List<StageRoutingConfig>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new StageRoutingConfig(
+                TaskType: Enum.Parse<ModelTaskType>(r.GetString(0), true),
+                PrimaryProviderId: r.GetString(1),
+                PrimaryModelId: r.GetString(2),
+                FallbackProviderId: r.IsDBNull(3) ? null : r.GetString(3),
+                FallbackModelId: r.IsDBNull(4) ? null : r.GetString(4),
+                UpdatedAt: DateTimeOffset.Parse(r.GetString(5), CultureInfo.InvariantCulture)));
+        }
+
+        return list;
+    }
+
+    public async Task SaveStageRoutingAsync(StageRoutingConfig routing, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO stage_routing (task_type, primary_provider_id, primary_model_id, fallback_provider_id, fallback_model_id, updated_at)
+            VALUES ($tt, $pp, $pm, $fp, $fm, $ua)
+            ON CONFLICT(task_type) DO UPDATE SET
+                primary_provider_id = excluded.primary_provider_id,
+                primary_model_id = excluded.primary_model_id,
+                fallback_provider_id = excluded.fallback_provider_id,
+                fallback_model_id = excluded.fallback_model_id,
+                updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$tt", routing.TaskType.ToString());
+        cmd.Parameters.AddWithValue("$pp", routing.PrimaryProviderId);
+        cmd.Parameters.AddWithValue("$pm", routing.PrimaryModelId);
+        cmd.Parameters.AddWithValue("$fp", (object?)routing.FallbackProviderId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$fm", (object?)routing.FallbackModelId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$ua", routing.UpdatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<SceneDraft>> ListScenesAsync(string projectId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, project_id, scene_index, title, visual_prompt, dialogue, speaker, duration_sec,
+                   storyboard_asset_id, video_job_id, audio_asset_id, updated_at
+            FROM script_scenes
+            WHERE project_id = $pid
+            ORDER BY scene_index ASC;
+            """;
+        cmd.Parameters.AddWithValue("$pid", projectId);
+        var list = new List<SceneDraft>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new SceneDraft(
+                Id: r.GetString(0),
+                ProjectId: r.GetString(1),
+                SceneIndex: r.GetInt32(2),
+                Title: r.GetString(3),
+                VisualPrompt: r.GetString(4),
+                Dialogue: r.GetString(5),
+                Speaker: r.GetString(6),
+                DurationSec: r.GetInt32(7),
+                StoryboardAssetId: r.IsDBNull(8) ? null : r.GetString(8),
+                VideoJobId: r.IsDBNull(9) ? null : r.GetString(9),
+                AudioAssetId: r.IsDBNull(10) ? null : r.GetString(10),
+                UpdatedAt: DateTimeOffset.Parse(r.GetString(11), CultureInfo.InvariantCulture)));
+        }
+
+        return list;
+    }
+
+    public async Task SaveScenesAsync(string projectId, IReadOnlyList<SceneDraft> scenes, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        await using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM script_scenes WHERE project_id = $pid;";
+            del.Parameters.AddWithValue("$pid", projectId);
+            await del.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var s in scenes)
+        {
+            await using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO script_scenes (
+                    id, project_id, scene_index, title, visual_prompt, dialogue, speaker, duration_sec,
+                    storyboard_asset_id, video_job_id, audio_asset_id, updated_at)
+                VALUES ($id, $pid, $idx, $title, $vp, $dlg, $spk, $dur, $sb, $vj, $aa, $ua);
+                """;
+            ins.Parameters.AddWithValue("$id", s.Id);
+            ins.Parameters.AddWithValue("$pid", projectId);
+            ins.Parameters.AddWithValue("$idx", s.SceneIndex);
+            ins.Parameters.AddWithValue("$title", s.Title);
+            ins.Parameters.AddWithValue("$vp", s.VisualPrompt);
+            ins.Parameters.AddWithValue("$dlg", s.Dialogue);
+            ins.Parameters.AddWithValue("$spk", s.Speaker);
+            ins.Parameters.AddWithValue("$dur", s.DurationSec);
+            ins.Parameters.AddWithValue("$sb", (object?)s.StoryboardAssetId ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$vj", (object?)s.VideoJobId ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$aa", (object?)s.AudioAssetId ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$ua", s.UpdatedAt.ToString("O"));
+            await ins.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+    }
+
+    private static async Task UpsertModelCommandAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        ModelCapability m,
+        bool preserveUserOverrides,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = preserveUserOverrides
+            ? """
+              INSERT INTO model_capabilities (
+                  id, provider_id, display_name, supports_t2v, supports_i2v,
+                  supported_durations_json, supported_ratios_json, supported_resolutions_json,
+                  supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url,
+                  task_type, cost_source, is_enabled, is_default, fallback_model_key, runtime_status,
+                  supports_first_last_frame, supports_ref2v, voices_json)
+              VALUES ($id, $pid, $dn, $t2v, $i2v, $dur, $rat, $res, $aud, $pu, $up, $qs, $lv, $du,
+                      $tt, $cs, $en, $def, $fb, $rs, $flf, $r2v, $vj)
+              ON CONFLICT(provider_id, id) DO UPDATE SET
+                  display_name = excluded.display_name,
+                  supports_t2v = excluded.supports_t2v,
+                  supports_i2v = excluded.supports_i2v,
+                  supported_durations_json = excluded.supported_durations_json,
+                  supported_ratios_json = excluded.supported_ratios_json,
+                  supported_resolutions_json = excluded.supported_resolutions_json,
+                  supports_audio = excluded.supports_audio,
+                  pricing_unit = excluded.pricing_unit,
+                  estimated_unit_price = excluded.estimated_unit_price,
+                  quota_scope = excluded.quota_scope,
+                  last_verified = excluded.last_verified,
+                  doc_url = excluded.doc_url,
+                  task_type = excluded.task_type,
+                  cost_source = excluded.cost_source,
+                  supports_first_last_frame = excluded.supports_first_last_frame,
+                  supports_ref2v = excluded.supports_ref2v,
+                  voices_json = excluded.voices_json;
+              """
+            : """
+              INSERT INTO model_capabilities (
+                  id, provider_id, display_name, supports_t2v, supports_i2v,
+                  supported_durations_json, supported_ratios_json, supported_resolutions_json,
+                  supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url,
+                  task_type, cost_source, is_enabled, is_default, fallback_model_key, runtime_status,
+                  supports_first_last_frame, supports_ref2v, voices_json)
+              VALUES ($id, $pid, $dn, $t2v, $i2v, $dur, $rat, $res, $aud, $pu, $up, $qs, $lv, $du,
+                      $tt, $cs, $en, $def, $fb, $rs, $flf, $r2v, $vj)
+              ON CONFLICT(provider_id, id) DO UPDATE SET
+                  display_name = excluded.display_name,
+                  supports_t2v = excluded.supports_t2v,
+                  supports_i2v = excluded.supports_i2v,
+                  supported_durations_json = excluded.supported_durations_json,
+                  supported_ratios_json = excluded.supported_ratios_json,
+                  supported_resolutions_json = excluded.supported_resolutions_json,
+                  supports_audio = excluded.supports_audio,
+                  pricing_unit = excluded.pricing_unit,
+                  estimated_unit_price = excluded.estimated_unit_price,
+                  quota_scope = excluded.quota_scope,
+                  last_verified = excluded.last_verified,
+                  doc_url = excluded.doc_url,
+                  task_type = excluded.task_type,
+                  cost_source = excluded.cost_source,
+                  is_enabled = excluded.is_enabled,
+                  is_default = excluded.is_default,
+                  fallback_model_key = excluded.fallback_model_key,
+                  runtime_status = excluded.runtime_status,
+                  supports_first_last_frame = excluded.supports_first_last_frame,
+                  supports_ref2v = excluded.supports_ref2v,
+                  voices_json = excluded.voices_json;
+              """;
+        cmd.Parameters.AddWithValue("$id", m.Id);
+        cmd.Parameters.AddWithValue("$pid", m.ProviderId);
+        cmd.Parameters.AddWithValue("$dn", m.DisplayName);
+        cmd.Parameters.AddWithValue("$t2v", m.SupportsT2V ? 1 : 0);
+        cmd.Parameters.AddWithValue("$i2v", m.SupportsI2V ? 1 : 0);
+        cmd.Parameters.AddWithValue("$dur", JsonSerializer.Serialize(m.SupportedDurationsSec));
+        cmd.Parameters.AddWithValue("$rat", JsonSerializer.Serialize(m.SupportedRatios));
+        cmd.Parameters.AddWithValue("$res", JsonSerializer.Serialize(m.SupportedResolutions));
+        cmd.Parameters.AddWithValue("$aud", m.SupportsAudio ? 1 : 0);
+        cmd.Parameters.AddWithValue("$pu", m.PricingUnit);
+        cmd.Parameters.AddWithValue("$up", m.EstimatedUnitPrice is null ? DBNull.Value : (double)m.EstimatedUnitPrice.Value);
+        cmd.Parameters.AddWithValue("$qs", m.QuotaScope);
+        cmd.Parameters.AddWithValue("$lv", m.LastVerified);
+        cmd.Parameters.AddWithValue("$du", m.DocUrl);
+        cmd.Parameters.AddWithValue("$tt", m.TaskType.ToString());
+        cmd.Parameters.AddWithValue("$cs", m.CostSource.ToString());
+        cmd.Parameters.AddWithValue("$en", m.IsEnabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("$def", m.IsDefaultForTask ? 1 : 0);
+        cmd.Parameters.AddWithValue("$fb", (object?)m.FallbackModelKey ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$rs", m.RuntimeStatus.ToString());
+        cmd.Parameters.AddWithValue("$flf", m.SupportsFirstLastFrame ? 1 : 0);
+        cmd.Parameters.AddWithValue("$r2v", m.SupportsReferenceToVideo ? 1 : 0);
+        cmd.Parameters.AddWithValue("$vj", JsonSerializer.Serialize(m.AvailableVoices ?? []));
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public async Task<IReadOnlyList<AccountReference>> ListAccountsAsync(string? providerId = null, CancellationToken ct = default)

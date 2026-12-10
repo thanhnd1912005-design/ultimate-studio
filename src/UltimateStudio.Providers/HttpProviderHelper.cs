@@ -11,9 +11,14 @@ public static class HttpProviderHelper
 {
     public static CostEstimate EstimatePerSecond(VideoGenerationRequest request, ModelCapability model, decimal? multiplierOverride = null)
     {
+        if (model.CostSource == CostSourceType.FreeQuota)
+        {
+            return new CostEstimate(0m, model.PricingUnit, EstimateConfidence.Exact, $"Miễn phí trong hạn mức ({model.QuotaScope})", CostSourceType.FreeQuota);
+        }
+
         if (model.EstimatedUnitPrice is null || string.Equals(model.PricingUnit, "UNKNOWN", StringComparison.OrdinalIgnoreCase))
         {
-            return new CostEstimate(null, model.PricingUnit, EstimateConfidence.Unknown, "Chưa có bảng giá cố định theo giây trong catalog.");
+            return new CostEstimate(null, model.PricingUnit, EstimateConfidence.Unknown, "Chưa có bảng giá cố định theo giây trong catalog.", CostSourceType.Unknown);
         }
 
         var unitPrice = multiplierOverride ?? model.EstimatedUnitPrice.Value;
@@ -22,7 +27,8 @@ public static class HttpProviderHelper
             Amount: total,
             Unit: model.PricingUnit,
             Confidence: EstimateConfidence.Estimated,
-            Note: $"Ước tính {request.DurationSec}s × ${unitPrice:F3}/s ({request.Resolution})");
+            Note: $"Ước tính {request.DurationSec}s × ${unitPrice:F3}/s ({request.Resolution})",
+            CostSource: model.CostSource);
     }
 
     public static async Task<ProviderHealthResult> CheckEndpointReachableAsync(

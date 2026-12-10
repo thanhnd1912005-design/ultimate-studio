@@ -9,7 +9,10 @@ public sealed class ProviderRegistry : IProviderRegistry
 {
     private readonly Dictionary<string, ProviderConfig> _providers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<ModelCapability>> _modelsByProvider = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, IVideoProviderAdapter> _adapters = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IVideoProviderAdapter> _videoAdapters = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ITextGenerationAdapter> _textAdapters = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ITtsProviderAdapter> _ttsAdapters = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IImageProviderAdapter> _imageAdapters = new(StringComparer.OrdinalIgnoreCase);
 
     public string CatalogVersion { get; }
 
@@ -23,7 +26,7 @@ public sealed class ProviderRegistry : IProviderRegistry
         {
             _providers[config.Id] = config;
             _modelsByProvider[config.Id] = models;
-            _adapters[config.Id] = CreateAdapter(adapterKind, config, models, httpClient);
+            RegisterAdapters(adapterKind, config, models, httpClient);
         }
     }
 
@@ -75,10 +78,25 @@ public sealed class ProviderRegistry : IProviderRegistry
                         var lastVerified = m.TryGetProperty("lastVerified", out var lvEl) ? lvEl.GetString() ?? "" : "";
                         var docUrl = m.TryGetProperty("docUrl", out var duEl) ? duEl.GetString() ?? "" : "";
 
+                        var taskType = m.TryGetProperty("taskType", out var ttEl) && Enum.TryParse<ModelTaskType>(ttEl.GetString(), true, out var parsedTt)
+                            ? parsedTt : ModelTaskType.VideoGeneration;
+                        var costSource = m.TryGetProperty("costSource", out var csEl) && Enum.TryParse<CostSourceType>(csEl.GetString(), true, out var parsedCs)
+                            ? parsedCs : CostSourceType.PaidApi;
+                        var mEnabled = !m.TryGetProperty("isEnabled", out var meEl) || meEl.GetBoolean();
+                        var isDefault = m.TryGetProperty("isDefaultForTask", out var defEl) && defEl.GetBoolean();
+                        var fallbackKey = m.TryGetProperty("fallbackModelKey", out var fbEl) ? fbEl.GetString() : null;
+                        var runtimeStatus = m.TryGetProperty("runtimeStatus", out var rsEl) && Enum.TryParse<ModelRuntimeStatus>(rsEl.GetString(), true, out var parsedRs)
+                            ? parsedRs : ModelRuntimeStatus.NotRunLive;
+                        var flf = m.TryGetProperty("supportsFirstLastFrame", out var flfEl) && flfEl.GetBoolean();
+                        var r2v = m.TryGetProperty("supportsReferenceToVideo", out var r2vEl) && r2vEl.GetBoolean();
+                        var voices = ReadStringArray(m, "availableVoices");
+
                         models.Add(new ModelCapability(
                             modelId, id, modelName, t2v, i2v,
                             durations, ratios, resolutions, audio,
-                            pricingUnit, unitPrice, quotaScope, lastVerified, docUrl));
+                            pricingUnit, unitPrice, quotaScope, lastVerified, docUrl,
+                            taskType, costSource, mEnabled, isDefault, fallbackKey,
+                            runtimeStatus, flf, r2v, voices));
                     }
                 }
 
@@ -89,30 +107,59 @@ public sealed class ProviderRegistry : IProviderRegistry
         return new ProviderRegistry(version, entries, httpClient);
     }
 
-    private static IVideoProviderAdapter CreateAdapter(
+    private void RegisterAdapters(
         string adapterKind,
         ProviderConfig config,
         IReadOnlyList<ModelCapability> models,
-        HttpClient httpClient) => adapterKind.ToLowerInvariant() switch
+        HttpClient httpClient)
+    {
+        switch (adapterKind.ToLowerInvariant())
         {
-            "gemini_omni" => new GeminiOmniAdapter(httpClient, config, models),
-            "minimax_hailuo" => new MiniMaxVideoAdapter(httpClient, config, models),
-            "vertex_veo" => new VertexVeoAdapter(httpClient, config, models),
-            "kling_ai" => new KlingVideoAdapter(httpClient, config, models),
-            "google_flow_handoff" => new GoogleFlowHandoffAdapter(config, models),
-            _ => throw new NotSupportedException($"Adapter kind '{adapterKind}' chưa được hỗ trợ.")
-        };
+            case "gemini_text":
+                _textAdapters[config.Id] = new GeminiTextAdapter(httpClient, config);
+                break;
+            case "gemini_tts":
+                _ttsAdapters[config.Id] = new GeminiTtsAdapter(httpClient, config);
+                break;
+            case "cloudflare_flux":
+                _imageAdapters[config.Id] = new CloudflareFluxAdapter(httpClient, config);
+                break;
+            case "gemini_omni":
+                _videoAdapters[config.Id] = new GeminiOmniAdapter(httpClient, config, models);
+                break;
+            case "minimax_hailuo":
+                _videoAdapters[config.Id] = new MiniMaxVideoAdapter(httpClient, config, models);
+                break;
+            case "vertex_veo":
+                _videoAdapters[config.Id] = new VertexVeoAdapter(httpClient, config, models);
+                break;
+            case "kling_ai":
+                _videoAdapters[config.Id] = new KlingVideoAdapter(httpClient, config, models);
+                break;
+            case "google_flow_handoff":
+                _videoAdapters[config.Id] = new GoogleFlowHandoffAdapter(config, models);
+                break;
+            case "ffmpeg_local":
+                break;
+            default:
+                throw new NotSupportedException($"Adapter kind '{adapterKind}' chưa được hỗ trợ.");
+        }
+    }
 
     public IReadOnlyList<ProviderConfig> GetProviders() => _providers.Values.ToList();
 
-    public IReadOnlyList<ModelCapability> GetModels(string? providerId = null)
+    public IReadOnlyList<ModelCapability> GetModels(string? providerId = null, ModelTaskType? taskType = null)
     {
-        if (string.IsNullOrWhiteSpace(providerId))
+        IEnumerable<ModelCapability> seq = string.IsNullOrWhiteSpace(providerId)
+            ? _modelsByProvider.Values.SelectMany(x => x)
+            : (_modelsByProvider.TryGetValue(providerId, out var list) ? list : []);
+
+        if (taskType.HasValue)
         {
-            return _modelsByProvider.Values.SelectMany(x => x).ToList();
+            seq = seq.Where(m => m.TaskType == taskType.Value);
         }
 
-        return _modelsByProvider.TryGetValue(providerId, out var list) ? list : [];
+        return seq.ToList();
     }
 
     public ProviderConfig? FindProvider(string providerId)
@@ -122,7 +169,74 @@ public sealed class ProviderRegistry : IProviderRegistry
         => GetModels(providerId).FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
 
     public IVideoProviderAdapter? FindAdapter(string providerId)
-        => _adapters.TryGetValue(providerId, out var a) ? a : null;
+        => _videoAdapters.TryGetValue(providerId, out var a) ? a : null;
+
+    public ITextGenerationAdapter? FindTextAdapter(string providerId)
+        => _textAdapters.TryGetValue(providerId, out var a) ? a : null;
+
+    public ITtsProviderAdapter? FindTtsAdapter(string providerId)
+        => _ttsAdapters.TryGetValue(providerId, out var a) ? a : null;
+
+    public IImageProviderAdapter? FindImageAdapter(string providerId)
+        => _imageAdapters.TryGetValue(providerId, out var a) ? a : null;
+
+    public void UpsertModel(ModelCapability model)
+    {
+        if (!_modelsByProvider.TryGetValue(model.ProviderId, out var list))
+        {
+            list = [];
+            _modelsByProvider[model.ProviderId] = list;
+        }
+
+        if (model.IsDefaultForTask)
+        {
+            foreach (var (pid, items) in _modelsByProvider)
+            {
+                for (var i = 0; i < items.Count; i++)
+                {
+                    if (items[i].TaskType == model.TaskType && items[i].IsDefaultForTask)
+                    {
+                        items[i] = items[i] with { IsDefaultForTask = false };
+                    }
+                }
+            }
+        }
+
+        var idx = list.FindIndex(m => string.Equals(m.Id, model.Id, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+        {
+            list[idx] = model;
+        }
+        else
+        {
+            list.Add(model);
+        }
+    }
+
+    public bool RemoveModel(string providerId, string modelId)
+    {
+        if (!_modelsByProvider.TryGetValue(providerId, out var list))
+        {
+            return false;
+        }
+
+        var removed = list.RemoveAll(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
+        return removed > 0;
+    }
+
+    public void UpdateModelStatus(string providerId, string modelId, ModelRuntimeStatus status)
+    {
+        if (!_modelsByProvider.TryGetValue(providerId, out var list))
+        {
+            return;
+        }
+
+        var idx = list.FindIndex(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+        {
+            list[idx] = list[idx] with { RuntimeStatus = status };
+        }
+    }
 
     private static IReadOnlyList<int> ReadIntArray(JsonElement el, string propName)
     {

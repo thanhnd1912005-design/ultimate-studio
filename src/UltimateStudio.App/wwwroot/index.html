@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ultimate Studio — Video AI Desktop (MVP R1)</title>
+  <title>Ultimate Studio — AI Video Production Desktop (P0)</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,40 +13,225 @@
         <div class="brand-badge">US</div>
         <div>
           <div class="brand-title">Ultimate Studio</div>
-          <div class="brand-sub">Cloud-First • MVP R1</div>
+          <div class="brand-sub">Cloud-First • P0 Integration</div>
         </div>
       </div>
 
       <nav class="nav-list">
         <button class="nav-item" data-view="overview">Tổng quan</button>
         <button class="nav-item" data-view="projects">Dự án</button>
+        <button class="nav-item" data-view="model-center">AI Model Center</button>
+        <button class="nav-item" data-view="ai-director">AI Director</button>
+        <button class="nav-item" data-view="image-studio">Tạo ảnh &amp; Nhân vật</button>
         <button class="nav-item active" data-view="video-pro">Video PRO</button>
+        <button class="nav-item" data-view="voice-studio">Giọng AI (TTS)</button>
+        <button class="nav-item" data-view="auto-editor">Auto Editor (FFmpeg)</button>
         <button class="nav-item" data-view="accounts">Tài khoản &amp; Credit</button>
         <button class="nav-item" data-view="settings">Cài đặt</button>
 
-        <div class="nav-divider">Roadmap R2+ (Chưa khả dụng)</div>
-        <button class="nav-item disabled" disabled title="Mở khóa ở R2">AI Director <span class="tag-r2">R2</span></button>
-        <button class="nav-item disabled" disabled title="Mở khóa ở R2">Nhân vật <span class="tag-r2">R2</span></button>
-        <button class="nav-item disabled" disabled title="Mở khóa ở R2">Tạo ảnh <span class="tag-r2">R2</span></button>
-        <button class="nav-item disabled" disabled title="Mở khóa ở R2">Giọng AI <span class="tag-r2">R2</span></button>
-        <button class="nav-item disabled" disabled title="Mở khóa ở R2">Editor <span class="tag-r2">R2</span></button>
-        <button class="nav-item disabled" disabled title="Mở khóa ở R2">Thư viện <span class="tag-r2">R2</span></button>
+        <div class="nav-divider">P1 (Sau khi P0 đạt nghiệm thu)</div>
+        <button class="nav-item disabled" disabled title="Triển khai ở P1">Thư viện mở rộng <span class="tag-r2">P1</span></button>
       </nav>
 
       <div class="sidebar-footer">
         <div id="active-project-pill" class="pill-info">Dự án: —</div>
-        <div id="budget-summary-badge" class="pill-budget">Ngân sách: $0.00 (FREE)</div>
+        <div id="budget-summary-badge" class="pill-budget">Ngân sách: $0.00 (Free)</div>
       </div>
     </aside>
 
     <main class="main-content">
       <header class="topbar">
-        <h1 id="view-title">Video PRO — Lát cắt tạo &amp; nhập clip</h1>
+        <h1 id="view-title">Video PRO — Tạo &amp; Nhập clip</h1>
         <div class="topbar-actions">
           <select id="topbar-project-select" class="input-compact" aria-label="Chọn dự án"></select>
           <span id="status-toast" class="toast hidden"></span>
         </div>
       </header>
+
+      <!-- VIEW: AI MODEL CENTER -->
+      <section id="view-model-center" class="view">
+        <div class="split-grid">
+          <div class="panel">
+            <h2>Thêm / Sửa cấu hình Model</h2>
+            <p class="meta-line">Quản lý model độc lập với Production Engine; thay đổi có hiệu lực ngay và lưu vào SQLite.</p>
+
+            <label class="field-label" for="mc-provider">Provider</label>
+            <select id="mc-provider" class="input"></select>
+
+            <label class="field-label" for="mc-model-id">Model ID (chính xác theo API)</label>
+            <input id="mc-model-id" class="input" placeholder="Ví dụ: gemini-3.1-flash-lite" />
+
+            <label class="field-label" for="mc-display-name">Tên hiển thị</label>
+            <input id="mc-display-name" class="input" placeholder="Ví dụ: Gemini 3.1 Flash-Lite" />
+
+            <div class="row-2">
+              <div>
+                <label class="field-label" for="mc-task-type">Chức năng</label>
+                <select id="mc-task-type" class="input">
+                  <option value="ScriptPrompt">Kịch bản / Prompt</option>
+                  <option value="ImageStoryboard">Ảnh / Storyboard</option>
+                  <option value="VideoGeneration">Tạo Video</option>
+                  <option value="VoiceTts">Giọng nói (TTS)</option>
+                  <option value="LocalEditing">Dựng phim Local</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="mc-cost-source">Nguồn chi phí</label>
+                <select id="mc-cost-source" class="input">
+                  <option value="FreeQuota">FREE_QUOTA</option>
+                  <option value="SubscriptionCredit">SUBSCRIPTION_CREDIT</option>
+                  <option value="TrialCredit">TRIAL_CREDIT</option>
+                  <option value="PaidApi">PAID_API</option>
+                  <option value="Local">LOCAL</option>
+                  <option value="Handoff">HANDOFF</option>
+                  <option value="Unknown">UNKNOWN</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="row-2">
+              <div>
+                <label class="field-label" for="mc-unit">Đơn vị chi phí</label>
+                <input id="mc-unit" class="input" value="USD" />
+              </div>
+              <div>
+                <label class="field-label" for="mc-price">Đơn giá ước tính</label>
+                <input id="mc-price" type="number" step="0.01" min="0" class="input" placeholder="0" />
+              </div>
+            </div>
+
+            <label class="field-label" for="mc-quota-scope">Phạm vi Quota / Ghi chú</label>
+            <input id="mc-quota-scope" class="input" placeholder="Ví dụ: Free Tier theo rate limit" />
+
+            <label class="checkbox-row mt-sm">
+              <input type="checkbox" id="mc-default" />
+              <span>Đặt làm mặc định cho chức năng này</span>
+            </label>
+
+            <button id="btn-save-model" type="button" class="btn btn-primary mt-md full-width">Lưu cấu hình Model</button>
+
+            <div class="card mt-lg">
+              <h3>Smart Fallback Routing theo công đoạn</h3>
+              <label class="field-label" for="rt-task">Công đoạn</label>
+              <select id="rt-task" class="input">
+                <option value="ScriptPrompt">Kịch bản (AI Director)</option>
+                <option value="ImageStoryboard">Nhân vật &amp; Storyboard</option>
+                <option value="VideoGeneration">Tạo Video</option>
+                <option value="VoiceTts">Lồng tiếng (TTS)</option>
+              </select>
+              <div class="row-2">
+                <div>
+                  <label class="field-label" for="rt-primary">Model chính</label>
+                  <select id="rt-primary" class="input"></select>
+                </div>
+                <div>
+                  <label class="field-label" for="rt-fallback">Model dự phòng</label>
+                  <select id="rt-fallback" class="input"></select>
+                </div>
+              </div>
+              <button id="btn-save-routing" type="button" class="btn btn-secondary mt-sm full-width">Lưu định tuyến dự phòng</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="row-between">
+              <h2>Danh sách Model &amp; Trạng thái thực tế</h2>
+              <select id="mc-filter-task" class="input-compact">
+                <option value="">Tất cả chức năng</option>
+                <option value="ScriptPrompt">Kịch bản / Prompt</option>
+                <option value="ImageStoryboard">Ảnh / Storyboard</option>
+                <option value="VideoGeneration">Video</option>
+                <option value="VoiceTts">Giọng AI (TTS)</option>
+                <option value="LocalEditing">Local Editing</option>
+              </select>
+            </div>
+            <div id="models-list" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: AI DIRECTOR -->
+      <section id="view-ai-director" class="view">
+        <div class="split-grid">
+          <div class="panel">
+            <h2>AI Director — Kịch bản &amp; Phân cảnh (Gemini Flash-Lite)</h2>
+            <p class="meta-line">Hỗ trợ nguồn FREE_QUOTA ngay cả khi ngân sách USD bằng 0.</p>
+
+            <label class="field-label" for="dir-model">Model kịch bản</label>
+            <select id="dir-model" class="input"></select>
+
+            <label class="field-label" for="dir-account">Tài khoản Google AI Studio</label>
+            <select id="dir-account" class="input"></select>
+
+            <label class="field-label" for="dir-idea">Ý tưởng video</label>
+            <textarea id="dir-idea" class="input textarea" rows="4" placeholder="Ví dụ: Hai chú chó quê Việt Nam mặc áo bà ba ngồi uống trà bàn chuyện mùa gặt..."></textarea>
+
+            <div class="row-2">
+              <div>
+                <label class="field-label" for="dir-style">Phong cách</label>
+                <input id="dir-style" class="input" value="Hài hước, điện ảnh, ấm áp" />
+              </div>
+              <div>
+                <label class="field-label" for="dir-scenes-count">Số cảnh</label>
+                <input id="dir-scenes-count" type="number" min="1" max="12" value="4" class="input" />
+              </div>
+            </div>
+
+            <button id="btn-generate-script" type="button" class="btn btn-primary mt-md full-width">Sinh kịch bản &amp; phân cảnh</button>
+            <div id="dir-status-msg" class="meta-line"></div>
+          </div>
+
+          <div class="panel">
+            <div class="row-between">
+              <h2>Danh sách phân cảnh đã lưu</h2>
+              <button id="btn-save-scenes" type="button" class="btn btn-secondary btn-sm">Lưu chỉnh sửa cảnh</button>
+            </div>
+            <div id="scenes-list" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: IMAGE & CHARACTER STUDIO -->
+      <section id="view-image-studio" class="view">
+        <div class="split-grid">
+          <div class="panel">
+            <h2>Tạo ảnh &amp; Storyboard (Cloudflare FLUX.1 Schnell)</h2>
+            <p class="meta-line">Free Tier: 10,000 Neurons/ngày (~43 Neurons/ảnh 4 steps). Cần Cloudflare Account ID + API Token.</p>
+
+            <label class="field-label" for="img-model">Model tạo ảnh</label>
+            <select id="img-model" class="input"></select>
+
+            <label class="field-label" for="img-account">Tài khoản Cloudflare</label>
+            <select id="img-account" class="input"></select>
+
+            <label class="field-label" for="img-prompt">Prompt tạo ảnh</label>
+            <textarea id="img-prompt" class="input textarea" rows="4" placeholder="A cute Vietnamese village dog wearing brown ba ba shirt drinking tea on wooden porch, warm morning sunlight..."></textarea>
+
+            <div class="row-2">
+              <div>
+                <label class="field-label" for="img-steps">Steps (1–8)</label>
+                <input id="img-steps" type="number" min="1" max="8" value="4" class="input" />
+              </div>
+              <div>
+                <label class="field-label" for="img-seed">Seed (tùy chọn)</label>
+                <input id="img-seed" type="number" class="input" placeholder="Ngẫu nhiên" />
+              </div>
+            </div>
+
+            <button id="btn-generate-image" type="button" class="btn btn-primary mt-md full-width">Tạo ảnh AI (FLUX.1)</button>
+            <div id="img-status-msg" class="meta-line"></div>
+          </div>
+
+          <div class="panel">
+            <h2>Xem trước &amp; Kho ảnh dự án</h2>
+            <div class="video-stage">
+              <img id="img-preview" alt="Storyboard preview" class="hidden" style="max-width:100%; max-height:360px;" />
+              <div id="img-empty" class="empty-stage">Chưa có ảnh nào trong dự án.</div>
+            </div>
+            <div id="images-list" class="list-stack mt-md"></div>
+          </div>
+        </div>
+      </section>
 
       <!-- VIEW: VIDEO PRO -->
       <section id="view-video-pro" class="view active">
@@ -71,7 +256,7 @@
             <div id="model-capability-line" class="meta-line"></div>
 
             <label class="field-label" for="prompt-input">Prompt mô tả cảnh</label>
-            <textarea id="prompt-input" class="input textarea" rows="4" placeholder="Ví dụ: Hai chú chó quê Việt Nam mặc áo bà ba ngồi uống trà bên hiên nhà gạch cổ, chuyển động tự nhiên..."></textarea>
+            <textarea id="prompt-input" class="input textarea" rows="4" placeholder="Mô tả chuyển động cảnh quay..."></textarea>
 
             <div class="row-3">
               <div>
@@ -91,15 +276,19 @@
             <div class="row-2 align-center">
               <label class="checkbox-row">
                 <input type="checkbox" id="audio-checkbox" checked />
-                <span>Tạo kèm âm thanh (nếu model hỗ trợ)</span>
+                <span>Âm thanh gốc (Native Audio)</span>
               </label>
               <button id="btn-pick-image" type="button" class="btn btn-secondary btn-sm">Ảnh đầu vào (I2V)</button>
             </div>
-            <div id="image-path-note" class="meta-line hidden"></div>
+            <div class="row-2 align-center">
+              <span id="image-path-note" class="meta-line">Chưa chọn ảnh đầu</span>
+              <button id="btn-pick-last-frame" type="button" class="btn btn-secondary btn-sm">Last Frame</button>
+            </div>
+            <div id="last-frame-note" class="meta-line hidden"></div>
 
             <div class="card credit-box">
               <div class="row-between">
-                <strong>Credit Guard</strong>
+                <strong>Smart Credit Guard</strong>
                 <span id="estimate-badge" class="badge badge-warn">Ước tính: —</span>
               </div>
               <div id="budget-detail-line" class="meta-line"></div>
@@ -115,8 +304,7 @@
                 <span class="badge badge-muted">FALLBACK</span>
               </div>
               <p class="meta-line">
-                Google Flow không có public API. Dùng luồng này khi chưa có API key/ngân sách:
-                chuẩn bị prompt → mở Flow trên trình duyệt → tự tạo và nhập MP4 thật về dự án.
+                Google Flow không có public API. Chuẩn bị prompt → mở Flow → tự tạo và nhập MP4 thật về dự án.
               </p>
               <div class="row-2">
                 <button id="btn-open-flow" type="button" class="btn btn-secondary">Mở Google Flow (Handoff)</button>
@@ -156,27 +344,101 @@
         </div>
       </section>
 
+      <!-- VIEW: VOICE STUDIO -->
+      <section id="view-voice-studio" class="view">
+        <div class="split-grid">
+          <div class="panel">
+            <h2>Voice Studio — Giọng AI (Gemini TTS)</h2>
+            <p class="meta-line">Hỗ trợ Free Tier ($0) qua Google AI Studio. Tự đóng gói PCM sang WAV để nghe thử &amp; dựng phim.</p>
+
+            <label class="field-label" for="tts-model">Model TTS</label>
+            <select id="tts-model" class="input"></select>
+
+            <label class="field-label" for="tts-account">Tài khoản Google AI Studio</label>
+            <select id="tts-account" class="input"></select>
+
+            <div class="row-2">
+              <div>
+                <label class="field-label" for="tts-voice">Giọng đọc</label>
+                <select id="tts-voice" class="input"></select>
+              </div>
+              <div>
+                <label class="field-label" for="tts-style">Chỉ dẫn cảm xúc (tùy chọn)</label>
+                <input id="tts-style" class="input" placeholder="Ví dụ: Vui vẻ, tự nhiên, giọng kể chuyện" />
+              </div>
+            </div>
+
+            <label class="field-label" for="tts-text">Nội dung lời thoại</label>
+            <textarea id="tts-text" class="input textarea" rows="4" placeholder="Nhập lời thoại tiếng Việt để tạo file WAV..."></textarea>
+
+            <button id="btn-generate-voice" type="button" class="btn btn-primary mt-md full-width">Tạo giọng nói WAV</button>
+            <div id="tts-status-msg" class="meta-line"></div>
+          </div>
+
+          <div class="panel">
+            <h2>Nghe thử &amp; Kho audio dự án</h2>
+            <div class="card">
+              <audio id="audio-preview-player" controls style="width:100%;" class="hidden"></audio>
+              <div id="audio-empty" class="meta-line">Chưa có file audio nào trong dự án.</div>
+            </div>
+            <div id="audios-list" class="list-stack mt-md"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: AUTO EDITOR -->
+      <section id="view-auto-editor" class="view">
+        <div class="split-grid">
+          <div class="panel">
+            <h2>Auto Editor — Dựng phim FFmpeg Local</h2>
+            <div id="ffmpeg-status-banner" class="alert-warn">Đang kiểm tra FFmpeg...</div>
+            <button id="btn-check-ffmpeg" type="button" class="btn btn-secondary btn-sm mt-sm">Kiểm tra lại FFmpeg</button>
+
+            <h3 class="mt-lg">1. Chọn các clip Video (theo thứ tự)</h3>
+            <div id="editor-video-picks" class="list-stack"></div>
+
+            <h3 class="mt-lg">2. Chọn Audio lời thoại (tùy chọn)</h3>
+            <div id="editor-audio-picks" class="list-stack"></div>
+
+            <label class="field-label mt-md" for="editor-srt">Phụ đề SRT (tùy chọn)</label>
+            <textarea id="editor-srt" class="input textarea" rows="4" placeholder="1&#10;00:00:00,000 --> 00:00:04,000&#10;Xin chào mọi người!"></textarea>
+
+            <button id="btn-render-mp4" type="button" class="btn btn-primary mt-md full-width">Ghép &amp; Xuất MP4 thành phẩm</button>
+            <div id="editor-status-msg" class="meta-line"></div>
+          </div>
+
+          <div class="panel">
+            <h2>Thành phẩm Auto Editor</h2>
+            <div class="video-stage">
+              <video id="editor-preview-player" controls class="hidden"></video>
+              <div id="editor-empty" class="empty-stage">Chưa có video thành phẩm từ Auto Editor.</div>
+            </div>
+            <div id="edited-assets-list" class="list-stack mt-md"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- VIEW: ACCOUNTS & CREDIT -->
       <section id="view-accounts" class="view">
         <div class="split-grid">
           <div class="panel">
-            <h2>Thêm / Cập nhật Tài khoản Provider</h2>
-            <p class="meta-line">API key được mã hóa bằng Windows DPAPI (CurrentUser), không lưu vào SQLite hay Git.</p>
+            <h2>Multi-Account Manager (DPAPI)</h2>
+            <p class="meta-line">API key mã hóa bằng Windows DPAPI. Với Cloudflare, nhập Account ID vào ô Phạm vi (hoặc JSON {"accountId","apiToken"}).</p>
 
             <label class="field-label" for="acc-provider">Provider</label>
             <select id="acc-provider" class="input"></select>
 
             <label class="field-label" for="acc-label">Tên gợi nhớ tài khoản</label>
-            <input id="acc-label" class="input" placeholder="Ví dụ: Gemini Paid Key #1" />
+            <input id="acc-label" class="input" placeholder="Ví dụ: Google AI Studio Free #1" />
 
             <label class="field-label" for="acc-auth-type">Phương thức xác thực</label>
             <input id="acc-auth-type" class="input" value="API_KEY" />
 
             <label class="field-label" for="acc-secret">API Key / Secret (để trống nếu chỉ Handoff)</label>
-            <input id="acc-secret" type="password" class="input" placeholder="Nhập API key hoặc JSON Vertex..." />
+            <input id="acc-secret" type="password" class="input" placeholder="Nhập API key / token..." />
 
-            <label class="field-label" for="acc-scope">Ghi chú phạm vi / Project ID</label>
-            <input id="acc-scope" class="input" placeholder="Ví dụ: GCP projectId hoặc gói Pay-As-You-Go" />
+            <label class="field-label" for="acc-scope">Phạm vi / Account ID / GCP Project ID</label>
+            <input id="acc-scope" class="input" placeholder="Ví dụ: Cloudflare Account ID hoặc gói Free Tier" />
 
             <div class="row-2">
               <button id="btn-save-account" type="button" class="btn btn-primary">Lưu tài khoản (DPAPI)</button>
@@ -189,21 +451,22 @@
           </div>
 
           <div class="panel">
-            <h2>Credit Guard &amp; Ngân sách dự án</h2>
+            <h2>Smart Credit Guard &amp; Ngân sách dự án</h2>
+            <p class="meta-line">Ngân sách mặc định = $0 USD. Nguồn <strong>FREE_QUOTA / LOCAL / HANDOFF</strong> vẫn chạy được ở $0; nguồn trả phí bị chặn.</p>
             <label class="field-label" for="budget-mode">Chế độ ngân sách</label>
             <select id="budget-mode" class="input">
-              <option value="Free">FREE (Giới hạn $0 — Chặn API trả phí)</option>
+              <option value="Free">FREE ($0 trả phí — chỉ chạy FREE_QUOTA / LOCAL / HANDOFF)</option>
               <option value="Economy">ECONOMY (Tiết kiệm credit)</option>
               <option value="Balanced">BALANCED (Cân bằng)</option>
               <option value="Quality">QUALITY (Ưu tiên chất lượng trong hạn mức)</option>
             </select>
 
-            <label class="field-label" for="budget-limit">Hạn mức duyệt cho dự án (USD)</label>
+            <label class="field-label" for="budget-limit">Hạn mức duyệt cho nguồn trả phí (USD)</label>
             <input id="budget-limit" type="number" step="0.10" min="0" class="input" value="0" />
 
             <label class="checkbox-row mt-sm">
               <input type="checkbox" id="budget-allow-unknown" />
-              <span>Cho phép chạy model có chi phí UNKNOWN (không khuyến nghị)</span>
+              <span>Cho phép chạy model có chi phí UNKNOWN</span>
             </label>
 
             <button id="btn-save-budget" type="button" class="btn btn-primary mt-md">Cập nhật chính sách ngân sách</button>
@@ -235,14 +498,14 @@
       <!-- VIEW: OVERVIEW -->
       <section id="view-overview" class="view">
         <div class="panel">
-          <h2>Tổng quan hệ thống Ultimate Studio (R1)</h2>
+          <h2>Tổng quan hệ thống Ultimate Studio</h2>
           <div id="overview-cards" class="stats-grid"></div>
           <div class="card mt-md">
-            <strong>Trạng thái tích hợp trung thực</strong>
+            <strong>Phân tầng P0 / P1 trung thực</strong>
             <ul class="plain-list">
-              <li><strong>API trực tiếp (DirectApi)</strong>: Gemini Omni 1.2 Flash, Vertex AI Veo 3.1, MiniMax Hailuo H3, Kling AI — sẵn sàng gửi khi người dùng thêm API key và duyệt ngân sách &gt; 0.</li>
-              <li><strong>Dự phòng thủ công (HandoffOnly)</strong>: Google Flow — chỉ mở trình duyệt và nhập lại file MP4 thật; không tuyên bố tạo tự động.</li>
-              <li><strong>Chức năng R2+</strong>: AI Director, Character Bible, Tạo ảnh, Giọng AI, Auto Editor FFmpeg đang khóa ở R1.</li>
+              <li><strong>P0 đã tích hợp kiến trúc + UI</strong>: AI Model Center, Gemini 3.1 Flash-Lite (AI Director), Gemini 3.8 Flash TTS (Voice Studio), Cloudflare FLUX.1 Schnell (Image Studio), Video PRO (Gemini Omni / MiniMax H3 / Vertex Veo 3.1 / Kling + Google Flow Handoff dự phòng), FFmpeg Auto Editor.</li>
+              <li><strong>Trạng thái kết nối cloud</strong>: mỗi model hiển thị trung thực <code>Unconfigured</code> / <code>NotRunLive</code> / <code>Available</code> / <code>Deprecated</code>; chỉ chuyển sang <code>Available</code> sau khi kiểm tra kết nối thật.</li>
+              <li><strong>P1 (để sau P0 ổn định)</strong>: Nano Banana, Kling nâng cao, Seedance, Wan, FramePack, Gemma, Whisper, VieNeu-TTS.</li>
             </ul>
           </div>
         </div>

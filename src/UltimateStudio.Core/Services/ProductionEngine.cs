@@ -19,6 +19,7 @@ public sealed class ProductionEngine : IProductionEngine
     private readonly ICreditManager _credits;
     private readonly IFallbackRouter _fallback;
     private readonly IStudioLogger _logger;
+    private readonly IMediaEditorAdapter? _mediaEditor;
     private readonly string _assetsRoot;
 
     public ProductionEngine(
@@ -28,7 +29,8 @@ public sealed class ProductionEngine : IProductionEngine
         ICreditManager credits,
         IFallbackRouter fallback,
         IStudioLogger logger,
-        string assetsRoot)
+        string assetsRoot,
+        IMediaEditorAdapter? mediaEditor = null)
     {
         _repo = repo;
         _registry = registry;
@@ -37,6 +39,7 @@ public sealed class ProductionEngine : IProductionEngine
         _fallback = fallback;
         _logger = logger;
         _assetsRoot = assetsRoot;
+        _mediaEditor = mediaEditor;
     }
 
     public async Task<VideoJob> SubmitDirectJobAsync(VideoGenerationRequest request, CancellationToken ct = default)
@@ -57,10 +60,24 @@ public sealed class ProductionEngine : IProductionEngine
             ?? throw new InvalidOperationException($"Adapter cho '{request.ProviderId}' chưa được đăng ký.");
         var model = _registry.FindModel(request.ProviderId, request.ModelId)
             ?? throw new InvalidOperationException($"Không tìm thấy model '{request.ModelId}' thuộc '{request.ProviderId}'.");
+        if (!model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
+        {
+            throw new InvalidOperationException($"Model '{model.DisplayName}' đang bị tắt hoặc đã ngừng hỗ trợ ({model.RuntimeStatus}).");
+        }
 
         if (!string.IsNullOrWhiteSpace(request.InputImagePath) && !model.SupportsI2V)
         {
             throw new InvalidOperationException($"Model '{model.DisplayName}' không hỗ trợ ảnh đầu vào (I2V).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.LastFrameImagePath) && !model.SupportsFirstLastFrame)
+        {
+            throw new InvalidOperationException($"Model '{model.DisplayName}' không hỗ trợ First/Last Frame.");
+        }
+
+        if (request.ReferenceImagePaths is { Count: > 0 } && !model.SupportsReferenceToVideo)
+        {
+            throw new InvalidOperationException($"Model '{model.DisplayName}' không hỗ trợ Reference-to-Video.");
         }
 
         var account = await _accounts.GetAccountAsync(request.AccountId, ct)
@@ -476,6 +493,253 @@ public sealed class ProductionEngine : IProductionEngine
 
         File.Copy(asset.FullPath, destinationPath, overwrite: true);
         return destinationPath;
+    }
+
+    public async Task<ScriptGenerationResult> RunScriptStageAsync(ScriptGenerationRequest request, CancellationToken ct = default)
+    {
+        var model = _registry.FindModel(request.ProviderId, request.ModelId)
+            ?? throw new InvalidOperationException($"Không tìm thấy model '{request.ModelId}'.");
+        if (!model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
+        {
+            return new ScriptGenerationResult(false, "", [], ErrorCategory.Unsupported, $"Model '{model.DisplayName}' đang tắt hoặc đã ngừng hỗ trợ.");
+        }
+
+        var adapter = _registry.FindTextAdapter(request.ProviderId)
+            ?? throw new InvalidOperationException($"Text adapter cho '{request.ProviderId}' chưa khả dụng.");
+        var (account, secret) = await ResolveReadyAccountAsync(request.ProviderId, request.AccountId, ct);
+
+        var est = new CostEstimate(model.EstimatedUnitPrice ?? 0m, model.PricingUnit,
+            model.CostSource == CostSourceType.FreeQuota ? EstimateConfidence.Exact : EstimateConfidence.Estimated,
+            $"Sinh kịch bản ({model.DisplayName})", model.CostSource);
+        var (allowed, reason) = await _credits.TryReserveAsync(request.ProjectId, $"script-{Guid.NewGuid():N}"[..14], est, ct);
+        if (!allowed)
+        {
+            return new ScriptGenerationResult(false, "", [], ErrorCategory.Quota, reason);
+        }
+
+        var result = await adapter.GenerateScriptAsync(request, model, account, secret, ct);
+        if (result.Success)
+        {
+            await _repo.SaveScenesAsync(request.ProjectId, result.Scenes, ct);
+            if (model.CostSource == CostSourceType.FreeQuota)
+            {
+                await _credits.RecordFreeUsageAsync(request.ProjectId, null, "FREE_QUOTA", 0m, $"AI Director: {model.Id}", ct);
+            }
+            _registry.UpdateModelStatus(model.ProviderId, model.Id, ModelRuntimeStatus.Available);
+        }
+        else if (result.ErrorCategory == ErrorCategory.Quota)
+        {
+            _registry.UpdateModelStatus(model.ProviderId, model.Id, ModelRuntimeStatus.QuotaExhausted);
+        }
+
+        return result;
+    }
+
+    public async Task<ImageGenerationResult> RunImageStageAsync(ImageGenerationRequest request, CancellationToken ct = default)
+    {
+        var model = _registry.FindModel(request.ProviderId, request.ModelId)
+            ?? throw new InvalidOperationException($"Không tìm thấy model '{request.ModelId}'.");
+        if (!model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
+        {
+            return new ImageGenerationResult(false, null, ErrorCategory.Unsupported, $"Model '{model.DisplayName}' đang tắt hoặc ngừng hỗ trợ.");
+        }
+
+        var adapter = _registry.FindImageAdapter(request.ProviderId)
+            ?? throw new InvalidOperationException($"Image adapter cho '{request.ProviderId}' chưa khả dụng.");
+        var (account, secret) = await ResolveReadyAccountAsync(request.ProviderId, request.AccountId, ct);
+
+        var est = new CostEstimate(model.EstimatedUnitPrice ?? 0m, model.PricingUnit,
+            model.CostSource == CostSourceType.FreeQuota ? EstimateConfidence.Exact : EstimateConfidence.Estimated,
+            $"Tạo ảnh ({model.DisplayName})", model.CostSource);
+        var (allowed, reason) = await _credits.TryReserveAsync(request.ProjectId, $"img-{Guid.NewGuid():N}"[..14], est, ct);
+        if (!allowed)
+        {
+            return new ImageGenerationResult(false, null, ErrorCategory.Quota, reason);
+        }
+
+        var (ok, bytes, mime, errCat, errMsg) = await adapter.GenerateImageAsync(request, model, account, secret, ct);
+        if (!ok || bytes is null || bytes.Length == 0)
+        {
+            if (errCat == ErrorCategory.Quota) _registry.UpdateModelStatus(model.ProviderId, model.Id, ModelRuntimeStatus.QuotaExhausted);
+            return new ImageGenerationResult(false, null, errCat, errMsg);
+        }
+
+        var ext = mime.Contains("png", StringComparison.OrdinalIgnoreCase) ? ".png" : ".jpg";
+        var asset = await SaveGeneratedBinaryAssetAsync(request.ProjectId, bytes, ext, mime,
+            new { model.ProviderId, model.Id, request.SceneId, request.Prompt }, ct);
+        if (model.CostSource == CostSourceType.FreeQuota)
+        {
+            await _credits.RecordFreeUsageAsync(request.ProjectId, null, model.PricingUnit, request.Steps * 9.6m + 4.8m, $"Image FLUX: {model.Id}", ct);
+        }
+
+        _registry.UpdateModelStatus(model.ProviderId, model.Id, ModelRuntimeStatus.Available);
+        return new ImageGenerationResult(true, asset, ErrorCategory.None, null);
+    }
+
+    public async Task<TtsGenerationResult> RunVoiceStageAsync(TtsGenerationRequest request, CancellationToken ct = default)
+    {
+        var model = _registry.FindModel(request.ProviderId, request.ModelId)
+            ?? throw new InvalidOperationException($"Không tìm thấy model '{request.ModelId}'.");
+        if (!model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
+        {
+            return new TtsGenerationResult(false, null, ErrorCategory.Unsupported, $"Model '{model.DisplayName}' đang tắt hoặc ngừng hỗ trợ.");
+        }
+
+        var adapter = _registry.FindTtsAdapter(request.ProviderId)
+            ?? throw new InvalidOperationException($"TTS adapter cho '{request.ProviderId}' chưa khả dụng.");
+        var (account, secret) = await ResolveReadyAccountAsync(request.ProviderId, request.AccountId, ct);
+
+        var est = new CostEstimate(model.EstimatedUnitPrice ?? 0m, model.PricingUnit,
+            model.CostSource == CostSourceType.FreeQuota ? EstimateConfidence.Exact : EstimateConfidence.Estimated,
+            $"Giọng AI ({model.DisplayName})", model.CostSource);
+        var (allowed, reason) = await _credits.TryReserveAsync(request.ProjectId, $"tts-{Guid.NewGuid():N}"[..14], est, ct);
+        if (!allowed)
+        {
+            return new TtsGenerationResult(false, null, ErrorCategory.Quota, reason);
+        }
+
+        var (ok, wavBytes, errCat, errMsg) = await adapter.SynthesizeWavAsync(request, model, account, secret, ct);
+        if (!ok || wavBytes is null || wavBytes.Length == 0)
+        {
+            if (errCat == ErrorCategory.Quota) _registry.UpdateModelStatus(model.ProviderId, model.Id, ModelRuntimeStatus.QuotaExhausted);
+            return new TtsGenerationResult(false, null, errCat, errMsg);
+        }
+
+        var asset = await SaveGeneratedBinaryAssetAsync(request.ProjectId, wavBytes, ".wav", "audio/wav",
+            new { model.ProviderId, model.Id, request.VoiceName, request.SceneId }, ct);
+        if (model.CostSource == CostSourceType.FreeQuota)
+        {
+            await _credits.RecordFreeUsageAsync(request.ProjectId, null, "FREE_QUOTA", 0m, $"Voice TTS: {model.Id}", ct);
+        }
+
+        _registry.UpdateModelStatus(model.ProviderId, model.Id, ModelRuntimeStatus.Available);
+        return new TtsGenerationResult(true, asset, ErrorCategory.None, null);
+    }
+
+    public async Task<MediaEditResult> RunAutoEditStageAsync(MediaEditRequest request, CancellationToken ct = default)
+    {
+        if (_mediaEditor is null)
+        {
+            return new MediaEditResult(false, null, "", ErrorCategory.Unsupported, "Media editor chưa được cấu hình.");
+        }
+
+        var (available, reasonOrVer) = await _mediaEditor.CheckAvailabilityAsync(ct);
+        if (!available)
+        {
+            return new MediaEditResult(false, null, "", ErrorCategory.Unsupported, $"FFmpeg chưa khả dụng: {reasonOrVer}");
+        }
+
+        var videoPaths = new List<string>();
+        foreach (var vid in request.VideoAssetIds)
+        {
+            var asset = await _repo.GetAssetAsync(vid, ct);
+            if (asset is not null && File.Exists(asset.FullPath))
+            {
+                videoPaths.Add(asset.FullPath);
+            }
+        }
+
+        if (videoPaths.Count == 0)
+        {
+            return new MediaEditResult(false, null, "", ErrorCategory.InvalidInput, "Cần ít nhất 1 clip video hợp lệ để dựng.");
+        }
+
+        var audioPaths = new List<string>();
+        foreach (var aid in request.AudioAssetIds)
+        {
+            var asset = await _repo.GetAssetAsync(aid, ct);
+            if (asset is not null && File.Exists(asset.FullPath))
+            {
+                audioPaths.Add(asset.FullPath);
+            }
+        }
+
+        var projectAssetDir = Path.Combine(_assetsRoot, request.ProjectId);
+        Directory.CreateDirectory(projectAssetDir);
+        var assetId = $"ast-{Guid.NewGuid():N}"[..16];
+        var safeFileName = $"{assetId}.mp4";
+        var outputPath = Path.Combine(projectAssetDir, safeFileName);
+
+        string? srtPath = null;
+        if (!string.IsNullOrWhiteSpace(request.SubtitleSrtContent))
+        {
+            srtPath = Path.Combine(projectAssetDir, $"{assetId}.srt");
+            await File.WriteAllTextAsync(srtPath, request.SubtitleSrtContent, Encoding.UTF8, ct);
+        }
+
+        var (ok, cmdSummary, err) = await _mediaEditor.RenderVideoAsync(videoPaths, audioPaths, outputPath, srtPath, ct);
+        if (!ok || !File.Exists(outputPath))
+        {
+            return new MediaEditResult(false, null, cmdSummary, ErrorCategory.Fatal, err ?? "Xuất MP4 bằng FFmpeg thất bại.");
+        }
+
+        var info = new FileInfo(outputPath);
+        var sha = await ComputeFileSha256Async(outputPath, ct);
+        var outAsset = new AssetRecord(
+            Id: assetId,
+            ProjectId: request.ProjectId,
+            JobId: null,
+            OriginType: OriginType.LocalEdited,
+            RelativePath: $"{request.ProjectId}/{safeFileName}",
+            FullPath: outputPath,
+            Sha256: sha,
+            SizeBytes: info.Length,
+            MimeType: "video/mp4",
+            MetadataJson: JsonSerializer.Serialize(new { request.VideoAssetIds, request.AudioAssetIds, hasSubtitles = srtPath is not null }),
+            CreatedAt: DateTimeOffset.UtcNow);
+        await _repo.SaveAssetAsync(outAsset, ct);
+        await _credits.RecordFreeUsageAsync(request.ProjectId, null, "LOCAL", 0m, $"FFmpeg Auto Editor: {safeFileName}", ct);
+        return new MediaEditResult(true, outAsset, cmdSummary, ErrorCategory.None, null);
+    }
+
+    private async Task<(AccountReference Account, string Secret)> ResolveReadyAccountAsync(string providerId, string accountId, CancellationToken ct)
+    {
+        var account = await _accounts.GetAccountAsync(accountId, ct)
+            ?? throw new InvalidOperationException("Chưa chọn tài khoản hợp lệ cho công đoạn này.");
+        if (!string.Equals(account.ProviderId, providerId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Tài khoản đã chọn không khớp với provider.");
+        }
+
+        var secret = await _accounts.ResolveSecretAsync(account.Id, ct);
+        if (string.IsNullOrWhiteSpace(secret))
+        {
+            throw new InvalidOperationException($"Tài khoản '{account.Label}' chưa có API key/credentials.");
+        }
+
+        return (account, secret);
+    }
+
+    private async Task<AssetRecord> SaveGeneratedBinaryAssetAsync(
+        string projectId,
+        byte[] bytes,
+        string ext,
+        string mimeType,
+        object metadata,
+        CancellationToken ct)
+    {
+        var projectAssetDir = Path.Combine(_assetsRoot, projectId);
+        Directory.CreateDirectory(projectAssetDir);
+        var assetId = $"ast-{Guid.NewGuid():N}"[..16];
+        var fileName = $"{assetId}{ext}";
+        var targetPath = Path.Combine(projectAssetDir, fileName);
+        await File.WriteAllBytesAsync(targetPath, bytes, ct);
+
+        var sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var asset = new AssetRecord(
+            Id: assetId,
+            ProjectId: projectId,
+            JobId: null,
+            OriginType: OriginType.ApiGenerated,
+            RelativePath: $"{projectId}/{fileName}",
+            FullPath: targetPath,
+            Sha256: sha256,
+            SizeBytes: bytes.LongLength,
+            MimeType: mimeType,
+            MetadataJson: JsonSerializer.Serialize(metadata),
+            CreatedAt: DateTimeOffset.UtcNow);
+        await _repo.SaveAssetAsync(asset, ct);
+        return asset;
     }
 
     private async Task<VideoJob> PollAndFinalizeAsync(

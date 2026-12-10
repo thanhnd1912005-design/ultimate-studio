@@ -35,14 +35,67 @@ public interface IVideoProviderAdapter
         CancellationToken ct = default);
 }
 
+public interface ITextGenerationAdapter
+{
+    string ProviderId { get; }
+    Task<ProviderHealthResult> CheckAccountAccessAsync(ModelCapability model, AccountReference account, string secret, CancellationToken ct = default);
+    Task<ScriptGenerationResult> GenerateScriptAsync(
+        ScriptGenerationRequest request,
+        ModelCapability model,
+        AccountReference account,
+        string secret,
+        CancellationToken ct = default);
+}
+
+public interface ITtsProviderAdapter
+{
+    string ProviderId { get; }
+    Task<ProviderHealthResult> CheckAccountAccessAsync(ModelCapability model, AccountReference account, string secret, CancellationToken ct = default);
+    Task<(bool Success, byte[]? WavBytes, ErrorCategory ErrorCategory, string? ErrorMessage)> SynthesizeWavAsync(
+        TtsGenerationRequest request,
+        ModelCapability model,
+        AccountReference account,
+        string secret,
+        CancellationToken ct = default);
+}
+
+public interface IImageProviderAdapter
+{
+    string ProviderId { get; }
+    Task<ProviderHealthResult> CheckAccountAccessAsync(ModelCapability model, AccountReference account, string secret, CancellationToken ct = default);
+    Task<(bool Success, byte[]? ImageBytes, string MimeType, ErrorCategory ErrorCategory, string? ErrorMessage)> GenerateImageAsync(
+        ImageGenerationRequest request,
+        ModelCapability model,
+        AccountReference account,
+        string secret,
+        CancellationToken ct = default);
+}
+
+public interface IMediaEditorAdapter
+{
+    Task<(bool Available, string VersionOrReason)> CheckAvailabilityAsync(CancellationToken ct = default);
+    Task<(bool Success, string CommandSummary, string? ErrorMessage)> RenderVideoAsync(
+        IReadOnlyList<string> videoFilePaths,
+        IReadOnlyList<string> audioFilePaths,
+        string outputFilePath,
+        string? subtitleSrtPath = null,
+        CancellationToken ct = default);
+}
+
 public interface IProviderRegistry
 {
     string CatalogVersion { get; }
     IReadOnlyList<ProviderConfig> GetProviders();
-    IReadOnlyList<ModelCapability> GetModels(string? providerId = null);
+    IReadOnlyList<ModelCapability> GetModels(string? providerId = null, ModelTaskType? taskType = null);
     ProviderConfig? FindProvider(string providerId);
     ModelCapability? FindModel(string providerId, string modelId);
     IVideoProviderAdapter? FindAdapter(string providerId);
+    ITextGenerationAdapter? FindTextAdapter(string providerId);
+    ITtsProviderAdapter? FindTtsAdapter(string providerId);
+    IImageProviderAdapter? FindImageAdapter(string providerId);
+    void UpsertModel(ModelCapability model);
+    bool RemoveModel(string providerId, string modelId);
+    void UpdateModelStatus(string providerId, string modelId, ModelRuntimeStatus status);
 }
 
 public interface ISecretStore
@@ -78,6 +131,7 @@ public interface ICreditManager
     Task<(bool Allowed, string? BlockReason)> TryReserveAsync(string projectId, string jobId, CostEstimate estimate, CancellationToken ct = default);
     Task CommitActualCostAsync(string projectId, string jobId, decimal reservedAmount, decimal? actualAmount, string unit, CancellationToken ct = default);
     Task ReleaseReservationAsync(string projectId, string jobId, decimal reservedAmount, string reason, CancellationToken ct = default);
+    Task RecordFreeUsageAsync(string projectId, string? jobId, string unit, decimal amount, string note, CancellationToken ct = default);
 }
 
 public interface IFallbackRouter
@@ -88,6 +142,7 @@ public interface IFallbackRouter
         string projectId,
         string failedProviderId,
         ErrorCategory errorCategory,
+        ModelTaskType taskType = ModelTaskType.VideoGeneration,
         CancellationToken ct = default);
 }
 
@@ -106,6 +161,11 @@ public interface IProductionEngine
         string? providerId = null,
         CancellationToken ct = default);
     Task<string> ExportAssetAsync(string assetId, string destinationPath, CancellationToken ct = default);
+
+    Task<ScriptGenerationResult> RunScriptStageAsync(ScriptGenerationRequest request, CancellationToken ct = default);
+    Task<ImageGenerationResult> RunImageStageAsync(ImageGenerationRequest request, CancellationToken ct = default);
+    Task<TtsGenerationResult> RunVoiceStageAsync(TtsGenerationRequest request, CancellationToken ct = default);
+    Task<MediaEditResult> RunAutoEditStageAsync(MediaEditRequest request, CancellationToken ct = default);
 }
 
 public interface IStudioRepository
@@ -115,6 +175,15 @@ public interface IStudioRepository
     Task<Project?> GetProjectAsync(string projectId, CancellationToken ct = default);
     Task SaveProjectAsync(Project project, CancellationToken ct = default);
     Task UpsertCatalogAsync(IReadOnlyList<ProviderConfig> providers, IReadOnlyList<ModelCapability> models, CancellationToken ct = default);
+    Task<IReadOnlyList<ModelCapability>> ListStoredModelsAsync(CancellationToken ct = default);
+    Task SaveModelCapabilityAsync(ModelCapability model, CancellationToken ct = default);
+    Task DeleteModelCapabilityAsync(string providerId, string modelId, CancellationToken ct = default);
+
+    Task<IReadOnlyList<StageRoutingConfig>> ListStageRoutingsAsync(CancellationToken ct = default);
+    Task SaveStageRoutingAsync(StageRoutingConfig routing, CancellationToken ct = default);
+
+    Task<IReadOnlyList<SceneDraft>> ListScenesAsync(string projectId, CancellationToken ct = default);
+    Task SaveScenesAsync(string projectId, IReadOnlyList<SceneDraft> scenes, CancellationToken ct = default);
 
     Task<IReadOnlyList<AccountReference>> ListAccountsAsync(string? providerId = null, CancellationToken ct = default);
     Task<AccountReference?> GetAccountAsync(string accountId, CancellationToken ct = default);

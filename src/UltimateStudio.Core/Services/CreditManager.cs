@@ -107,13 +107,19 @@ public sealed class CreditManager : ICreditManager
         CostEstimate estimate,
         CancellationToken ct = default)
     {
+        // Free quota, local tools, and manual handoff are allowed even when USD budget is $0.
+        if (estimate.CostSource is CostSourceType.FreeQuota or CostSourceType.Local or CostSourceType.Handoff)
+        {
+            return (true, null);
+        }
+
         var policy = await GetOrCreatePolicyAsync(projectId, ct);
         if (policy.Mode == BudgetMode.Free || policy.ApprovedLimitUsd <= 0m)
         {
-            return (false, "Ngân sách dự án đang ở mức 0 USD (chế độ FREE). Vui lòng duyệt hạn mức trước khi gửi job API trả phí hoặc dùng luồng dự phòng Google Flow + Import MP4.");
+            return (false, "Ngân sách dự án đang ở mức 0 USD (chế độ FREE). Chỉ các nguồn FREE_QUOTA / LOCAL / HANDOFF được phép chạy; vui lòng duyệt hạn mức trước khi gửi job trả phí.");
         }
 
-        if (estimate.Confidence == EstimateConfidence.Unknown || estimate.Amount is null)
+        if (estimate.CostSource == CostSourceType.Unknown || estimate.Confidence == EstimateConfidence.Unknown || estimate.Amount is null)
         {
             if (!policy.AllowUnknownCost)
             {
@@ -140,10 +146,29 @@ public sealed class CreditManager : ICreditManager
             EntryType: LedgerEntryType.Reserve,
             Amount: estimate.Amount.Value,
             Unit: "USD",
-            Note: $"Giữ chỗ cho job {jobId}: {estimate.Note}",
+            Note: $"Giữ chỗ cho job {jobId} ({estimate.CostSource}): {estimate.Note}",
             CreatedAt: DateTimeOffset.UtcNow);
 
         return await _repo.TryReserveBudgetAtomicAsync(policy, reserveEntry, ct);
+    }
+
+    public Task RecordFreeUsageAsync(
+        string projectId,
+        string? jobId,
+        string unit,
+        decimal amount,
+        string note,
+        CancellationToken ct = default)
+    {
+        return _repo.AppendLedgerEntryAsync(new BudgetLedgerEntry(
+            Id: Guid.NewGuid().ToString("N"),
+            ProjectId: projectId,
+            JobId: jobId,
+            EntryType: LedgerEntryType.FreeUsage,
+            Amount: amount,
+            Unit: unit,
+            Note: note,
+            CreatedAt: DateTimeOffset.UtcNow), ct);
     }
 
     public async Task CommitActualCostAsync(

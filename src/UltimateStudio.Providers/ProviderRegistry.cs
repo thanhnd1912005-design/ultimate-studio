@@ -1,6 +1,7 @@
 using System.Text.Json;
 using UltimateStudio.Core.Contracts;
 using UltimateStudio.Core.Models;
+using UltimateStudio.Core.Services;
 using UltimateStudio.Providers.Adapters;
 
 namespace UltimateStudio.Providers;
@@ -91,13 +92,23 @@ public sealed class ProviderRegistry : IProviderRegistry
                         var r2v = m.TryGetProperty("supportsReferenceToVideo", out var r2vEl) && r2vEl.GetBoolean();
                         var voices = ReadStringArray(m, "availableVoices");
                         var supportsSeed = m.TryGetProperty("supportsSeed", out var ssEl) && ssEl.GetBoolean();
+                        var reqChan = m.TryGetProperty("requiredChannel", out var rcEl) && Enum.TryParse<GoogleAccessChannel>(rcEl.GetString(), true, out var parsedRc)
+                            ? parsedRc
+                            : AccountManager.InferChannelFromProvider(id, mode);
+                        var adapterSupported = !m.TryGetProperty("adapterSupported", out var asEl) || asEl.GetBoolean();
+                        var supportsVi = !m.TryGetProperty("supportsVietnamese", out var sviEl) || sviEl.GetBoolean();
+                        var rateLimit = m.TryGetProperty("rateLimitSummary", out var rlEl) ? rlEl.GetString() ?? "" : "";
+                        var inLimit = m.TryGetProperty("inputTokenLimit", out var itlEl) && itlEl.ValueKind == JsonValueKind.Number ? itlEl.GetInt32() : 0;
+                        var outLimit = m.TryGetProperty("outputTokenLimit", out var otlEl) && otlEl.ValueKind == JsonValueKind.Number ? otlEl.GetInt32() : 0;
+                        var notes = m.TryGetProperty("notes", out var ntEl) ? ntEl.GetString() ?? "" : "";
 
                         models.Add(new ModelCapability(
                             modelId, id, modelName, t2v, i2v,
                             durations, ratios, resolutions, audio,
                             pricingUnit, unitPrice, quotaScope, lastVerified, docUrl,
                             taskType, costSource, mEnabled, isDefault, fallbackKey,
-                            runtimeStatus, flf, r2v, voices, supportsSeed));
+                            runtimeStatus, flf, r2v, voices, supportsSeed,
+                            reqChan, adapterSupported, supportsVi, rateLimit, inLimit, outLimit, notes));
                     }
                 }
 
@@ -141,6 +152,7 @@ public sealed class ProviderRegistry : IProviderRegistry
                 _videoAdapters[config.Id] = new GoogleFlowHandoffAdapter(config, models);
                 break;
             case "ffmpeg_local":
+            case "catalog_reference":
                 break;
             default:
                 throw new NotSupportedException($"Adapter kind '{adapterKind}' chưa được hỗ trợ.");

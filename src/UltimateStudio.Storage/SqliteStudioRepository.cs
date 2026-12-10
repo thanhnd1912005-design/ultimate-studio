@@ -80,6 +80,17 @@ public sealed class SqliteStudioRepository : IStudioRepository
             }
 
             await ApplyMigrationV3Async(conn, ct);
+            currentVersion = 3;
+        }
+
+        if (currentVersion < 4)
+        {
+            if (File.Exists(_dbPath))
+            {
+                File.Copy(_dbPath, $"{_dbPath}.bak.v{currentVersion}", overwrite: true);
+            }
+
+            await ApplyMigrationV4Async(conn, ct);
         }
     }
 
@@ -328,6 +339,66 @@ public sealed class SqliteStudioRepository : IStudioRepository
         await tx.CommitAsync(ct);
     }
 
+    private static async Task ApplyMigrationV4Async(SqliteConnection conn, CancellationToken ct)
+    {
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        var alters = new[]
+        {
+            "ALTER TABLE model_capabilities ADD COLUMN required_channel TEXT NOT NULL DEFAULT 'OtherProvider';",
+            "ALTER TABLE model_capabilities ADD COLUMN adapter_supported INTEGER NOT NULL DEFAULT 1;",
+            "ALTER TABLE model_capabilities ADD COLUMN supports_vietnamese INTEGER NOT NULL DEFAULT 1;",
+            "ALTER TABLE model_capabilities ADD COLUMN rate_limit_summary TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE model_capabilities ADD COLUMN input_token_limit INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE model_capabilities ADD COLUMN output_token_limit INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE model_capabilities ADD COLUMN notes TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE account_references ADD COLUMN channel_type TEXT NOT NULL DEFAULT 'OtherProvider';",
+            "ALTER TABLE account_references ADD COLUMN external_project_id TEXT NULL;",
+            "ALTER TABLE account_references ADD COLUMN last_synced_at TEXT NULL;",
+            "ALTER TABLE budget_policies ADD COLUMN routing_mode TEXT NOT NULL DEFAULT 'FreeMode';",
+            "ALTER TABLE script_scenes ADD COLUMN camera_movement TEXT NULL;",
+            "ALTER TABLE script_scenes ADD COLUMN action_description TEXT NULL;",
+            "ALTER TABLE script_scenes ADD COLUMN negative_prompt TEXT NULL;",
+            "ALTER TABLE script_scenes ADD COLUMN audio_instruction TEXT NULL;",
+            "ALTER TABLE script_scenes ADD COLUMN aspect_ratio TEXT NOT NULL DEFAULT '9:16';"
+        };
+
+        foreach (var sql in alters)
+        {
+            await using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = sql;
+            await alter.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS account_discovered_models (
+                account_id TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                supported_methods_json TEXT NOT NULL,
+                input_token_limit INTEGER NOT NULL,
+                output_token_limit INTEGER NOT NULL,
+                is_catalog_match INTEGER NOT NULL,
+                is_adapter_supported INTEGER NOT NULL,
+                is_deprecated INTEGER NOT NULL,
+                entitled_for_use INTEGER NULL,
+                effective_status TEXT NOT NULL,
+                discovered_at TEXT NOT NULL,
+                PRIMARY KEY (account_id, model_id),
+                FOREIGN KEY (account_id) REFERENCES account_references(id) ON DELETE CASCADE
+            );
+
+            INSERT INTO schema_migrations (version, name, applied_at)
+            VALUES (4, 'google_ecosystem_discovery_and_router_v4', $now);
+            """;
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
     public async Task<IReadOnlyList<Project>> ListProjectsAsync(CancellationToken ct = default)
     {
         await using var conn = await OpenAsync(ct);
@@ -427,7 +498,9 @@ public sealed class SqliteStudioRepository : IStudioRepository
                    supported_durations_json, supported_ratios_json, supported_resolutions_json,
                    supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url,
                    task_type, cost_source, is_enabled, is_default, fallback_model_key, runtime_status,
-                   supports_first_last_frame, supports_ref2v, voices_json, supports_seed
+                   supports_first_last_frame, supports_ref2v, voices_json, supports_seed,
+                   required_channel, adapter_supported, supports_vietnamese, rate_limit_summary,
+                   input_token_limit, output_token_limit, notes
             FROM model_capabilities
             ORDER BY task_type, provider_id, display_name;
             """;
@@ -459,7 +532,14 @@ public sealed class SqliteStudioRepository : IStudioRepository
                 SupportsFirstLastFrame: r.GetInt32(20) == 1,
                 SupportsReferenceToVideo: r.GetInt32(21) == 1,
                 AvailableVoices: JsonSerializer.Deserialize<List<string>>(r.GetString(22)) ?? [],
-                SupportsSeed: r.GetInt32(23) == 1));
+                SupportsSeed: r.GetInt32(23) == 1,
+                RequiredChannel: Enum.TryParse<GoogleAccessChannel>(r.GetString(24), true, out var rc) ? rc : GoogleAccessChannel.OtherProvider,
+                AdapterSupported: r.GetInt32(25) == 1,
+                SupportsVietnamese: r.GetInt32(26) == 1,
+                RateLimitSummary: r.GetString(27),
+                InputTokenLimit: r.GetInt32(28),
+                OutputTokenLimit: r.GetInt32(29),
+                Notes: r.GetString(30)));
         }
 
         return list;
@@ -533,7 +613,8 @@ public sealed class SqliteStudioRepository : IStudioRepository
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT id, project_id, scene_index, title, visual_prompt, dialogue, speaker, duration_sec,
-                   storyboard_asset_id, video_job_id, audio_asset_id, updated_at
+                   storyboard_asset_id, video_job_id, audio_asset_id, updated_at,
+                   camera_movement, action_description, negative_prompt, audio_instruction, aspect_ratio
             FROM script_scenes
             WHERE project_id = $pid
             ORDER BY scene_index ASC;
@@ -555,7 +636,12 @@ public sealed class SqliteStudioRepository : IStudioRepository
                 StoryboardAssetId: r.IsDBNull(8) ? null : r.GetString(8),
                 VideoJobId: r.IsDBNull(9) ? null : r.GetString(9),
                 AudioAssetId: r.IsDBNull(10) ? null : r.GetString(10),
-                UpdatedAt: DateTimeOffset.Parse(r.GetString(11), CultureInfo.InvariantCulture)));
+                UpdatedAt: DateTimeOffset.Parse(r.GetString(11), CultureInfo.InvariantCulture),
+                CameraMovement: r.IsDBNull(12) ? null : r.GetString(12),
+                ActionDescription: r.IsDBNull(13) ? null : r.GetString(13),
+                NegativePrompt: r.IsDBNull(14) ? null : r.GetString(14),
+                AudioInstruction: r.IsDBNull(15) ? null : r.GetString(15),
+                AspectRatio: r.GetString(16)));
         }
 
         return list;
@@ -580,8 +666,9 @@ public sealed class SqliteStudioRepository : IStudioRepository
             ins.CommandText = """
                 INSERT INTO script_scenes (
                     id, project_id, scene_index, title, visual_prompt, dialogue, speaker, duration_sec,
-                    storyboard_asset_id, video_job_id, audio_asset_id, updated_at)
-                VALUES ($id, $pid, $idx, $title, $vp, $dlg, $spk, $dur, $sb, $vj, $aa, $ua);
+                    storyboard_asset_id, video_job_id, audio_asset_id, updated_at,
+                    camera_movement, action_description, negative_prompt, audio_instruction, aspect_ratio)
+                VALUES ($id, $pid, $idx, $title, $vp, $dlg, $spk, $dur, $sb, $vj, $aa, $ua, $cm, $ad, $np, $ai, $ar);
                 """;
             ins.Parameters.AddWithValue("$id", s.Id);
             ins.Parameters.AddWithValue("$pid", projectId);
@@ -595,6 +682,11 @@ public sealed class SqliteStudioRepository : IStudioRepository
             ins.Parameters.AddWithValue("$vj", (object?)s.VideoJobId ?? DBNull.Value);
             ins.Parameters.AddWithValue("$aa", (object?)s.AudioAssetId ?? DBNull.Value);
             ins.Parameters.AddWithValue("$ua", s.UpdatedAt.ToString("O"));
+            ins.Parameters.AddWithValue("$cm", (object?)s.CameraMovement ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$ad", (object?)s.ActionDescription ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$np", (object?)s.NegativePrompt ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$ai", (object?)s.AudioInstruction ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$ar", string.IsNullOrWhiteSpace(s.AspectRatio) ? "9:16" : s.AspectRatio);
             await ins.ExecuteNonQueryAsync(ct);
         }
 
@@ -617,9 +709,12 @@ public sealed class SqliteStudioRepository : IStudioRepository
                   supported_durations_json, supported_ratios_json, supported_resolutions_json,
                   supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url,
                   task_type, cost_source, is_enabled, is_default, fallback_model_key, runtime_status,
-                  supports_first_last_frame, supports_ref2v, voices_json, supports_seed)
+                  supports_first_last_frame, supports_ref2v, voices_json, supports_seed,
+                  required_channel, adapter_supported, supports_vietnamese, rate_limit_summary,
+                  input_token_limit, output_token_limit, notes)
               VALUES ($id, $pid, $dn, $t2v, $i2v, $dur, $rat, $res, $aud, $pu, $up, $qs, $lv, $du,
-                      $tt, $cs, $en, $def, $fb, $rs, $flf, $r2v, $vj, $ss)
+                      $tt, $cs, $en, $def, $fb, $rs, $flf, $r2v, $vj, $ss,
+                      $rc, $asup, $svi, $rl, $itl, $otl, $nts)
               ON CONFLICT(provider_id, id) DO UPDATE SET
                   display_name = excluded.display_name,
                   supports_t2v = excluded.supports_t2v,
@@ -638,7 +733,14 @@ public sealed class SqliteStudioRepository : IStudioRepository
                   supports_first_last_frame = excluded.supports_first_last_frame,
                   supports_ref2v = excluded.supports_ref2v,
                   voices_json = excluded.voices_json,
-                  supports_seed = excluded.supports_seed;
+                  supports_seed = excluded.supports_seed,
+                  required_channel = excluded.required_channel,
+                  adapter_supported = excluded.adapter_supported,
+                  supports_vietnamese = excluded.supports_vietnamese,
+                  rate_limit_summary = excluded.rate_limit_summary,
+                  input_token_limit = excluded.input_token_limit,
+                  output_token_limit = excluded.output_token_limit,
+                  notes = excluded.notes;
               """
             : """
               INSERT INTO model_capabilities (
@@ -646,9 +748,12 @@ public sealed class SqliteStudioRepository : IStudioRepository
                   supported_durations_json, supported_ratios_json, supported_resolutions_json,
                   supports_audio, pricing_unit, estimated_unit_price, quota_scope, last_verified, doc_url,
                   task_type, cost_source, is_enabled, is_default, fallback_model_key, runtime_status,
-                  supports_first_last_frame, supports_ref2v, voices_json, supports_seed)
+                  supports_first_last_frame, supports_ref2v, voices_json, supports_seed,
+                  required_channel, adapter_supported, supports_vietnamese, rate_limit_summary,
+                  input_token_limit, output_token_limit, notes)
               VALUES ($id, $pid, $dn, $t2v, $i2v, $dur, $rat, $res, $aud, $pu, $up, $qs, $lv, $du,
-                      $tt, $cs, $en, $def, $fb, $rs, $flf, $r2v, $vj, $ss)
+                      $tt, $cs, $en, $def, $fb, $rs, $flf, $r2v, $vj, $ss,
+                      $rc, $asup, $svi, $rl, $itl, $otl, $nts)
               ON CONFLICT(provider_id, id) DO UPDATE SET
                   display_name = excluded.display_name,
                   supports_t2v = excluded.supports_t2v,
@@ -671,7 +776,14 @@ public sealed class SqliteStudioRepository : IStudioRepository
                   supports_first_last_frame = excluded.supports_first_last_frame,
                   supports_ref2v = excluded.supports_ref2v,
                   voices_json = excluded.voices_json,
-                  supports_seed = excluded.supports_seed;
+                  supports_seed = excluded.supports_seed,
+                  required_channel = excluded.required_channel,
+                  adapter_supported = excluded.adapter_supported,
+                  supports_vietnamese = excluded.supports_vietnamese,
+                  rate_limit_summary = excluded.rate_limit_summary,
+                  input_token_limit = excluded.input_token_limit,
+                  output_token_limit = excluded.output_token_limit,
+                  notes = excluded.notes;
               """;
         cmd.Parameters.AddWithValue("$id", m.Id);
         cmd.Parameters.AddWithValue("$pid", m.ProviderId);
@@ -697,6 +809,13 @@ public sealed class SqliteStudioRepository : IStudioRepository
         cmd.Parameters.AddWithValue("$r2v", m.SupportsReferenceToVideo ? 1 : 0);
         cmd.Parameters.AddWithValue("$vj", JsonSerializer.Serialize(m.AvailableVoices ?? []));
         cmd.Parameters.AddWithValue("$ss", m.SupportsSeed ? 1 : 0);
+        cmd.Parameters.AddWithValue("$rc", m.RequiredChannel.ToString());
+        cmd.Parameters.AddWithValue("$asup", m.AdapterSupported ? 1 : 0);
+        cmd.Parameters.AddWithValue("$svi", m.SupportsVietnamese ? 1 : 0);
+        cmd.Parameters.AddWithValue("$rl", m.RateLimitSummary ?? "");
+        cmd.Parameters.AddWithValue("$itl", m.InputTokenLimit);
+        cmd.Parameters.AddWithValue("$otl", m.OutputTokenLimit);
+        cmd.Parameters.AddWithValue("$nts", m.Notes ?? "");
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -792,8 +911,8 @@ public sealed class SqliteStudioRepository : IStudioRepository
         await using var conn = await OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = string.IsNullOrWhiteSpace(providerId)
-            ? "SELECT id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at FROM account_references ORDER BY provider_id, label;"
-            : "SELECT id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at FROM account_references WHERE provider_id = $pid ORDER BY label;";
+            ? "SELECT id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at, channel_type, external_project_id, last_synced_at FROM account_references ORDER BY provider_id, label;"
+            : "SELECT id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at, channel_type, external_project_id, last_synced_at FROM account_references WHERE provider_id = $pid ORDER BY label;";
         if (!string.IsNullOrWhiteSpace(providerId))
         {
             cmd.Parameters.AddWithValue("$pid", providerId);
@@ -813,7 +932,7 @@ public sealed class SqliteStudioRepository : IStudioRepository
     {
         await using var conn = await OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at FROM account_references WHERE id = $id;";
+        cmd.CommandText = "SELECT id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at, channel_type, external_project_id, last_synced_at FROM account_references WHERE id = $id;";
         cmd.Parameters.AddWithValue("$id", accountId);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         return await r.ReadAsync(ct) ? ReadAccount(r) : null;
@@ -824,8 +943,8 @@ public sealed class SqliteStudioRepository : IStudioRepository
         await using var conn = await OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO account_references (id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at)
-            VALUES ($id, $pid, $lbl, $at, $sr, $st, $sn, $ca, $ua)
+            INSERT INTO account_references (id, provider_id, label, auth_type, secret_ref, status, scope_note, created_at, updated_at, channel_type, external_project_id, last_synced_at)
+            VALUES ($id, $pid, $lbl, $at, $sr, $st, $sn, $ca, $ua, $ct, $epid, $lsa)
             ON CONFLICT(id) DO UPDATE SET
                 provider_id = excluded.provider_id,
                 label = excluded.label,
@@ -833,7 +952,10 @@ public sealed class SqliteStudioRepository : IStudioRepository
                 secret_ref = excluded.secret_ref,
                 status = excluded.status,
                 scope_note = excluded.scope_note,
-                updated_at = excluded.updated_at;
+                updated_at = excluded.updated_at,
+                channel_type = excluded.channel_type,
+                external_project_id = excluded.external_project_id,
+                last_synced_at = excluded.last_synced_at;
             """;
         cmd.Parameters.AddWithValue("$id", account.Id);
         cmd.Parameters.AddWithValue("$pid", account.ProviderId);
@@ -844,6 +966,9 @@ public sealed class SqliteStudioRepository : IStudioRepository
         cmd.Parameters.AddWithValue("$sn", account.ScopeNote);
         cmd.Parameters.AddWithValue("$ca", account.CreatedAt.ToString("O"));
         cmd.Parameters.AddWithValue("$ua", account.UpdatedAt.ToString("O"));
+        cmd.Parameters.AddWithValue("$ct", account.ChannelType.ToString());
+        cmd.Parameters.AddWithValue("$epid", (object?)account.ExternalProjectId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$lsa", account.LastSyncedAt is null ? DBNull.Value : account.LastSyncedAt.Value.ToString("O"));
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -860,7 +985,7 @@ public sealed class SqliteStudioRepository : IStudioRepository
     {
         await using var conn = await OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT project_id, mode, approved_limit_usd, allow_unknown_cost, updated_at FROM budget_policies WHERE project_id = $pid;";
+        cmd.CommandText = "SELECT project_id, mode, approved_limit_usd, allow_unknown_cost, updated_at, routing_mode FROM budget_policies WHERE project_id = $pid;";
         cmd.Parameters.AddWithValue("$pid", projectId);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct))
@@ -873,7 +998,8 @@ public sealed class SqliteStudioRepository : IStudioRepository
             Mode: Enum.Parse<BudgetMode>(r.GetString(1), true),
             ApprovedLimitUsd: Convert.ToDecimal(r.GetDouble(2), CultureInfo.InvariantCulture),
             AllowUnknownCost: r.GetInt32(3) == 1,
-            UpdatedAt: DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture));
+            UpdatedAt: DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture),
+            RoutingMode: Enum.TryParse<RoutingMode>(r.GetString(5), true, out var rm) ? rm : RoutingMode.FreeMode);
     }
 
     public async Task SaveBudgetPolicyAsync(BudgetPolicy policy, CancellationToken ct = default)
@@ -881,19 +1007,21 @@ public sealed class SqliteStudioRepository : IStudioRepository
         await using var conn = await OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO budget_policies (project_id, mode, approved_limit_usd, allow_unknown_cost, updated_at)
-            VALUES ($pid, $mode, $lim, $unk, $ua)
+            INSERT INTO budget_policies (project_id, mode, approved_limit_usd, allow_unknown_cost, updated_at, routing_mode)
+            VALUES ($pid, $mode, $lim, $unk, $ua, $rm)
             ON CONFLICT(project_id) DO UPDATE SET
                 mode = excluded.mode,
                 approved_limit_usd = excluded.approved_limit_usd,
                 allow_unknown_cost = excluded.allow_unknown_cost,
-                updated_at = excluded.updated_at;
+                updated_at = excluded.updated_at,
+                routing_mode = excluded.routing_mode;
             """;
         cmd.Parameters.AddWithValue("$pid", policy.ProjectId);
         cmd.Parameters.AddWithValue("$mode", policy.Mode.ToString());
         cmd.Parameters.AddWithValue("$lim", (double)policy.ApprovedLimitUsd);
         cmd.Parameters.AddWithValue("$unk", policy.AllowUnknownCost ? 1 : 0);
         cmd.Parameters.AddWithValue("$ua", policy.UpdatedAt.ToString("O"));
+        cmd.Parameters.AddWithValue("$rm", policy.RoutingMode.ToString());
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -1197,6 +1325,86 @@ public sealed class SqliteStudioRepository : IStudioRepository
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    public async Task SaveDiscoveredModelsAsync(
+        string accountId,
+        IReadOnlyList<DiscoveredModelRecord> models,
+        CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        await using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM account_discovered_models WHERE account_id = $aid;";
+            del.Parameters.AddWithValue("$aid", accountId);
+            await del.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var m in models)
+        {
+            await using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO account_discovered_models (
+                    account_id, provider_id, model_id, display_name, supported_methods_json,
+                    input_token_limit, output_token_limit, is_catalog_match, is_adapter_supported,
+                    is_deprecated, entitled_for_use, effective_status, discovered_at)
+                VALUES ($aid, $pid, $mid, $dn, $sm, $itl, $otl, $icm, $ias, $idp, $ent, $st, $da);
+                """;
+            ins.Parameters.AddWithValue("$aid", accountId);
+            ins.Parameters.AddWithValue("$pid", m.ProviderId);
+            ins.Parameters.AddWithValue("$mid", m.ModelId);
+            ins.Parameters.AddWithValue("$dn", m.DisplayName);
+            ins.Parameters.AddWithValue("$sm", JsonSerializer.Serialize(m.SupportedMethods));
+            ins.Parameters.AddWithValue("$itl", m.InputTokenLimit);
+            ins.Parameters.AddWithValue("$otl", m.OutputTokenLimit);
+            ins.Parameters.AddWithValue("$icm", m.IsCatalogMatch ? 1 : 0);
+            ins.Parameters.AddWithValue("$ias", m.IsAdapterSupported ? 1 : 0);
+            ins.Parameters.AddWithValue("$idp", m.IsDeprecated ? 1 : 0);
+            ins.Parameters.AddWithValue("$ent", m.EntitledForUse is null ? DBNull.Value : (m.EntitledForUse.Value ? 1 : 0));
+            ins.Parameters.AddWithValue("$st", m.EffectiveStatus.ToString());
+            ins.Parameters.AddWithValue("$da", m.DiscoveredAt.ToString("O"));
+            await ins.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<DiscoveredModelRecord>> ListDiscoveredModelsAsync(string? accountId = null, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = string.IsNullOrWhiteSpace(accountId)
+            ? "SELECT account_id, provider_id, model_id, display_name, supported_methods_json, input_token_limit, output_token_limit, is_catalog_match, is_adapter_supported, is_deprecated, entitled_for_use, effective_status, discovered_at FROM account_discovered_models ORDER BY account_id, model_id;"
+            : "SELECT account_id, provider_id, model_id, display_name, supported_methods_json, input_token_limit, output_token_limit, is_catalog_match, is_adapter_supported, is_deprecated, entitled_for_use, effective_status, discovered_at FROM account_discovered_models WHERE account_id = $aid ORDER BY model_id;";
+        if (!string.IsNullOrWhiteSpace(accountId))
+        {
+            cmd.Parameters.AddWithValue("$aid", accountId);
+        }
+
+        var list = new List<DiscoveredModelRecord>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new DiscoveredModelRecord(
+                AccountId: r.GetString(0),
+                ProviderId: r.GetString(1),
+                ModelId: r.GetString(2),
+                DisplayName: r.GetString(3),
+                SupportedMethods: JsonSerializer.Deserialize<List<string>>(r.GetString(4)) ?? [],
+                InputTokenLimit: r.GetInt32(5),
+                OutputTokenLimit: r.GetInt32(6),
+                IsCatalogMatch: r.GetInt32(7) == 1,
+                IsAdapterSupported: r.GetInt32(8) == 1,
+                IsDeprecated: r.GetInt32(9) == 1,
+                EntitledForUse: r.IsDBNull(10) ? null : r.GetInt32(10) == 1,
+                EffectiveStatus: Enum.TryParse<ModelRuntimeStatus>(r.GetString(11), true, out var st) ? st : ModelRuntimeStatus.Discovered,
+                DiscoveredAt: DateTimeOffset.Parse(r.GetString(12), CultureInfo.InvariantCulture)));
+        }
+
+        return list;
+    }
+
     private static Project ReadProject(SqliteDataReader r) => new(
         Id: r.GetString(0),
         Name: r.GetString(1),
@@ -1215,7 +1423,10 @@ public sealed class SqliteStudioRepository : IStudioRepository
         Status: Enum.Parse<AccountStatus>(r.GetString(5), true),
         ScopeNote: r.GetString(6),
         CreatedAt: DateTimeOffset.Parse(r.GetString(7), CultureInfo.InvariantCulture),
-        UpdatedAt: DateTimeOffset.Parse(r.GetString(8), CultureInfo.InvariantCulture));
+        UpdatedAt: DateTimeOffset.Parse(r.GetString(8), CultureInfo.InvariantCulture),
+        ChannelType: Enum.TryParse<GoogleAccessChannel>(r.GetString(9), true, out var ct) ? ct : GoogleAccessChannel.OtherProvider,
+        ExternalProjectId: r.IsDBNull(10) ? null : r.GetString(10),
+        LastSyncedAt: r.IsDBNull(11) ? null : DateTimeOffset.Parse(r.GetString(11), CultureInfo.InvariantCulture));
 
     private static VideoJob ReadJob(SqliteDataReader r) => new(
         Id: r.GetString(0),

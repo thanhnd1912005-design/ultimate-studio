@@ -10,8 +10,14 @@
 | UT-21 | `SmartCreditPolicyNeverFallbacksFromFreeToPaidAtZeroBudgetAndHandlesCancelAndErrors` | Integration | **PASS** | Chặn fallback Free→Paid ở `$0`, test 401/403/404/429/503, cancel giải phóng reserved |
 | UT-22 | `ComedyDemoProjectCreatesConsistentCharactersScenesAndPersistsAcrossRestart` | Integration | **PASS** | Demo 9:16, 36s, 2 Character Profiles, 6 cảnh lưu bền vững qua restart |
 | UT-23 | `RealFfmpegAndFfprobeConcatTrimMixAudioBurnSubtitlesAndVerifyOutput` | **REAL Local E2E** | **PASS** | Chạy `ffmpeg.exe` & `ffprobe.exe` thật trên fixture hợp lệ: nối 2 clip, trim, trộn voice+BGM, burn SRT, probe H.264/AAC 720×1280 (~3s) |
+| UT-24 | `GoogleDiscovery_SyncsModels_DetectsNewAndDeprecated_PersistsAcrossRestart` | Fault Injection / Storage | **PASS** | Mock HTTP `/v1beta/models`: phân loại `AdapterSupported`, `Discovered` mới, `Deprecated`, lưu SQLite v4 qua restart |
+| UT-25 | `GoogleDiscovery_InvalidApiKey401_FailsSafelyAndRedactsSecret` | Fault Injection / Security | **PASS** | HTTP 401 trả lỗi rõ ràng và che bí mật API key |
+| UT-26 | `ProductionEngine_RejectsUnsupportedAdapterAndDeprecatedModels` | Policy / Guard | **PASS** | Chặn `gemini-nano-banana-3` (`AdapterSupported=false`) & `gemini-3.1-flash-lite-preview` (`Deprecated`) |
+| UT-27 | `SmartRouter_EnforcesFreeModeAtZeroBudget_HandlesQuotaAndEntitlement_NoPaidFallback` | Policy / Fault Injection | **PASS** | `FREE_MODE` ở `$0` chọn `gemini-3.8-flash`, kiểm tra quota & entitlement, không fallback sang `gemini-3.8-pro` / trả phí |
+| UT-28 | `SmartCreditEstimator_AndThreeGoogleChannels_WorkIndependentlyWithoutArbitraryConversion` | Policy / Storage | **PASS** | Lưu 3 kênh Google độc lập, bền vững `RoutingMode`, ước tính 4 phương án chi phí tách đơn vị |
+| UT-29 | `FlowHandoffBundle_AndPerSceneMp4Import_DetectsRatioMismatchAndSupportsRegen` | **REAL Local FFprobe** | **PASS** | Gom Character Bible + 6 cảnh, phát hiện sai tỉ lệ 16:9→9:16 qua `ffprobe`, ghi đè riêng từng cảnh |
 | UI-P0-DBG | `UltimateStudio.exe --verify-ui` (Debug) | Desktop UI thực tế | **PASS** | `tmp/ult017-dbg-verify.json` (`ffmpegAvailable: true`, `ffprobeAvailable: true`) |
-| UI-P0-REL | `release/p0-ai-integration/UltimateStudio.exe --verify-ui` (Release `0.2.1-p0`) | Release UI + Screenshots | **PASS** | `tmp/ult017-rel-verify.json`, 7 ảnh `tmp/screenshots/*.png` |
+| UI-P0-REL | `release/p0-ai-integration/UltimateStudio.exe --verify-ui` (Release `0.2.2-p0`) | Release UI + Screenshots | **PASS** | `tmp/ult017-rel-verify.json`, 7 ảnh `tmp/screenshots/*.png` |
 | LIVE-FREE-AI | Chạy live `Gemini 3.1 Flash-Lite`, `Gemini 3.8 Flash TTS`, `Cloudflare FLUX.1 Schnell` | Live Cloud API (`$0`) | **NOT_RUN_LIVE (UNCONFIGURED)** | Thiếu API key người dùng nhập trong DPAPI store |
 | LIVE-VIDEO-AI | Chạy live AI Video (`Gemini Omni` / `MiniMax` / `Vertex Veo` / `Kling`) | Live Cloud API (Paid) | **BLOCKED / NOT_RUN_LIVE** | Ngân sách = `0 USD` và chưa có API key trả phí |
 | UAT-017 | Người dùng mở app, thao tác thực tế & xác nhận nghiệm thu | UAT | **NOT RUN** | Đang mở app để người dùng trải nghiệm |

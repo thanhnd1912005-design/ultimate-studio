@@ -6,16 +6,15 @@ WIP = 1 nhiệm vụ chính. Trạng thái BACKLOG / READY / IN_PROGRESS / TESTI
 |---|---|---|---|---|
 | ULT-001..006 | R0–R1 Limited Preview | P0 | Planning, Analysis, Design, R1 Video Shell, Testing (13/13), Release `r1-limited-preview` | DONE |
 | ULT-012..016 | Integration/P0 | P0 | AI Model Center, Smart Credit, Multi-Account, Fallback Router, Flash-Lite, TTS, FLUX, Video Adapters, FFmpeg Auto Editor | DONE |
-| ULT-017 | P0 Live Integration & Acceptance | P0 | Audit P0, cài & test FFmpeg/FFprobe thật, Smart Credit tests, Demo Hài Chó Quê, UI review + screenshots, Release `0.2.1-p0`; chờ live cloud API keys & UAT | IN_PROGRESS |
-| ULT-018 | Integration/P1 | P1 | Nano Banana, Kling nâng cao, Seedance, Wan, FramePack, Gemma, Whisper, VieNeu-TTS (**chỉ mở khi ULT-017 đạt DONE**) | BACKLOG |
+| ULT-017 | P0 Live Integration & Acceptance | P0 | Audit P0 & Google AI Ecosystem, cài & test FFmpeg/FFprobe thật, Account Discovery + Smart Model Router + Credit Estimator + Flow Assisted Bundle, Demo Hài Chó Quê, Release `0.2.2-p0`; chờ live cloud API keys & UAT | IN_PROGRESS |
+| ULT-018 | Integration/P1 | P1 | Nano Banana (`gemini-nano-banana-3`, `2.1`, `3.1-flash-image`, `3-pro-image`), Imagen 4, Gemini 3.5 Transcribe, Kling nâng cao, Seedance, Wan, FramePack, Gemma local, Whisper, VieNeu-TTS (**chỉ mở khi ULT-017 đạt DONE**) | BACKLOG |
 
 ## Chi tiết task hiện tại: ULT-017
 - **Đã hoàn thành**:
-  - Audit 15 models / 9 providers theo tài liệu 2026-12-10; sửa sai lệch catalog & adapters.
-  - Cài đặt & kiểm chứng `ffmpeg.exe` + `ffprobe.exe` tại `%LOCALAPPDATA%\UltimateStudio\tools\ffmpeg\`; render & probe MP4 thật đạt chuẩn H.264/AAC 720×1280.
-  - Sửa lỗi UTF-8 BOM ở file `concat` FFmpeg, lỗi `seed` trên FLUX.1, thiếu `lastFrame`/`referenceImages` trên Vertex Veo, và polish UI Auto Editor.
-  - `dotnet test` **23/23 PASS**, Debug & Release `--verify-ui` **PASS**, chụp 7 screenshots thật.
+  - Audit hệ sinh thái Google AI (`2026-12-10`) → phát hành [GOOGLE_AI_ECOSYSTEM.md](GOOGLE_AI_ECOSYSTEM.md) và [GOOGLE_MODEL_MATRIX.md](GOOGLE_MODEL_MATRIX.md).
+  - Triển khai `GoogleAccountDiscoveryService` (`GET /v1beta/models`), tách 3 kênh Google độc lập, `SmartModelRouter` (`FREE_MODE` / `BALANCED_MODE` / `QUALITY_MODE`), `EstimateProjectCostAsync` (4 phương án + cảnh báo video), nâng cấp AI Model Center (13 nhóm chức năng) và Flow Assisted Production Handoff (Character Bible + per-scene MP4 import + FFprobe ratio validation).
+  - Sửa bug deadlock pipe `RunFfmpegAsync` trong `GoogleEcosystemTests`; `dotnet test` **29/29 PASS**, Debug & Release `--verify-ui` **PASS**, chụp 7 screenshots thật.
 - **Còn thiếu để chuyển DONE**:
-  - Chạy live các stage `FREE_QUOTA` (`Gemini 3.1 Flash-Lite`, `Gemini 3.8 Flash TTS`, `Cloudflare FLUX.1 Schnell`) khi người dùng nhập key vào app.
+  - Chạy live các stage `FREE_QUOTA` (`Gemini 3.8 Flash` / `3.1 Flash-Lite`, `Gemini 3.8 Flash TTS`, `Cloudflare FLUX.1 Schnell`) khi người dùng nhập key vào app.
   - Chạy live AI Video Generation (hoặc xác nhận phạm vi R1/P0 khi chưa có key/ngân sách trả phí) và xác nhận UAT của người dùng.
-- **Evidence**: `dotnet test` (23/23 PASS), `tmp/ult017-dbg-verify.json`, `tmp/ult017-rel-verify.json`, `tmp/screenshots/*.png`, [05_TESTING.md](SDLC/05_TESTING.md), [PROVIDERS.md](PROVIDERS.md).
+- **Evidence**: `dotnet test` (29/29 PASS), `tmp/ult017-dbg-verify.json`, `tmp/ult017-rel-verify.json`, `tmp/screenshots/*.png`, [05_TESTING.md](SDLC/05_TESTING.md), [PROVIDERS.md](PROVIDERS.md), [GOOGLE_MODEL_MATRIX.md](GOOGLE_MODEL_MATRIX.md).

@@ -22,6 +22,8 @@ public sealed class StudioRuntime : IDisposable
     public IAccountManager AccountManager { get; }
     public ICreditManager CreditManager { get; }
     public IFallbackRouter FallbackRouter { get; }
+    public ISmartModelRouter SmartRouter { get; }
+    public IGoogleDiscoveryAdapter GoogleDiscovery { get; }
     public IMediaEditorAdapter MediaEditor { get; }
     public IProductionEngine ProductionEngine { get; }
 
@@ -44,6 +46,8 @@ public sealed class StudioRuntime : IDisposable
         AccountManager = new AccountManager(Repository, SecretStore, ProviderRegistry);
         CreditManager = new CreditManager(Repository);
         FallbackRouter = new FallbackRouter(ProviderRegistry, AccountManager, CreditManager);
+        SmartRouter = new SmartModelRouter(ProviderRegistry, AccountManager, CreditManager, Repository);
+        GoogleDiscovery = new GoogleAccountDiscoveryService(HttpClient);
         MediaEditor = mediaEditor ?? new FfmpegMediaEditorAdapter();
         ProductionEngine = new ProductionEngine(
             Repository,
@@ -132,6 +136,11 @@ public sealed class StudioRuntime : IDisposable
         {
             if (model.RuntimeStatus == ModelRuntimeStatus.Deprecated ||
                 model.TaskType == ModelTaskType.LocalEditing)
+            {
+                continue;
+            }
+
+            if (!model.AdapterSupported)
             {
                 continue;
             }

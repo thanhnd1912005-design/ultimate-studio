@@ -164,6 +164,7 @@ public partial class MainWindow : Window
                   document.getElementById('mc-model-id').value = 'gemini-3.1-ui-check';
                   document.getElementById('mc-display-name').value = 'UI Check Flash-Lite';
                   document.getElementById('btn-save-model').click();
+                  document.getElementById('btn-test-smart-router')?.click();
                 })()
                 """);
             await Task.Delay(350);
@@ -171,10 +172,13 @@ public partial class MainWindow : Window
             await core.ExecuteScriptAsync("""
                 (() => {
                   document.querySelector('.nav-item[data-view="accounts"]').click();
-                  document.getElementById('acc-provider').value = 'minimax_hailuo';
+                  const accProv = document.getElementById('acc-provider');
+                  accProv.value = 'minimax_hailuo';
+                  accProv.dispatchEvent(new Event('change'));
                   document.getElementById('acc-label').value = 'UI Test MiniMax';
                   document.getElementById('acc-secret').value = 'mm-ui-verify-secret';
                   document.getElementById('btn-save-account').click();
+                  document.getElementById('btn-estimate-project')?.click();
                 })()
                 """);
             await Task.Delay(350);
@@ -194,9 +198,10 @@ public partial class MainWindow : Window
                   const prov = document.getElementById('provider-select');
                   prov.value = 'minimax_hailuo';
                   prov.dispatchEvent(new Event('change'));
+                  document.getElementById('btn-build-handoff-bundle')?.click();
                 })()
                 """);
-            await Task.Delay(350);
+            await Task.Delay(450);
 
             var capturedScreenshots = new List<string>();
             if (!string.IsNullOrWhiteSpace(screenshotsDir))
@@ -229,7 +234,10 @@ public partial class MainWindow : Window
                   estimateText: document.getElementById('estimate-badge')?.textContent?.trim() || '',
                   aiDirectorModelCount: document.getElementById('dir-model').options.length,
                   imageStudioModelCount: document.getElementById('img-model').options.length,
-                  voiceStudioModelCount: document.getElementById('tts-model').options.length
+                  voiceStudioModelCount: document.getElementById('tts-model').options.length,
+                  costOptionsRenderedCount: document.querySelectorAll('#project-cost-options .list-item').length,
+                  handoffBundleScenesCount: document.querySelectorAll('#handoff-bundle-scenes .list-item').length,
+                  smartRouterOutput: document.getElementById('rt-decision-box')?.textContent?.trim() || ''
                 }))()
                 """);
             var afterStr = JsonSerializer.Deserialize<string>(afterRaw) ?? "{}";

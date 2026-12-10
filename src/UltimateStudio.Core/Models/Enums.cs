@@ -13,18 +13,60 @@ public enum ModelTaskType
     ImageStoryboard,
     VideoGeneration,
     VoiceTts,
-    LocalEditing
+    LocalEditing,
+    AiDirector,
+    VideoUnderstanding,
+    CharacterDesign,
+    ImageGeneration,
+    ImageEditing,
+    VoiceGeneration,
+    SpeechRecognition,
+    MusicSound,
+    TranslationDubbing,
+    LocalAi,
+    PostProduction
 }
 
 public enum ModelRuntimeStatus
 {
     Available,
+    Discovered,
+    AdapterSupported,
     Unconfigured,
     QuotaExhausted,
     Unavailable,
     Deprecated,
     Blocked,
     NotRunLive
+}
+
+public enum GoogleAccessChannel
+{
+    OtherProvider,
+    GoogleAiStudioApi,
+    GoogleFlowSubscription,
+    GoogleCloudVertexAi,
+    LocalTool
+}
+
+public enum RoutingMode
+{
+    FreeMode,
+    BalancedMode,
+    QualityMode
+}
+
+public enum ResourceUnitType
+{
+    Usd,
+    ApiToken,
+    ApiRequest,
+    DailyQuota,
+    RateLimit,
+    FlowCredit,
+    SubscriptionEntitlement,
+    LocalCompute,
+    Unknown
 }
 
 public enum CostSourceType

@@ -5,6 +5,7 @@
   let selectedImagePath = null;
   let selectedLastFramePath = null;
   let selectedJobId = null;
+  let currentHandoffBundle = null;
 
   function sendIpc(action, payload = {}) {
     return new Promise((resolve, reject) => {
@@ -67,9 +68,18 @@
   }
 
   function statusBadgeClass(status) {
-    if (status === 'Available' || status === 'Completed' || status === 'Ready') return 'badge-ok';
+    if (status === 'Available' || status === 'Completed' || status === 'Ready' || status === 'AdapterSupported') return 'badge-ok';
     if (status === 'Blocked' || status === 'Failed' || status === 'Deprecated' || status === 'QuotaExhausted') return 'badge-err';
     return 'badge-warn';
+  }
+
+  function expandTaskGroupFilter(task) {
+    if (!task) return null;
+    if (task === 'ScriptPrompt' || task === 'AiDirector') return new Set(['ScriptPrompt', 'AiDirector']);
+    if (task === 'ImageStoryboard' || task === 'ImageGeneration' || task === 'CharacterDesign') return new Set(['ImageStoryboard', 'ImageGeneration', 'CharacterDesign']);
+    if (task === 'VoiceTts' || task === 'VoiceGeneration') return new Set(['VoiceTts', 'VoiceGeneration']);
+    if (task === 'LocalEditing' || task === 'PostProduction') return new Set(['LocalEditing', 'PostProduction']);
+    return new Set([task]);
   }
 
   // ---- VIDEO PRO ----
@@ -290,9 +300,10 @@
       .map((p) => `<option value="${p.id}">${escapeHtml(p.displayName)}</option>`).join('');
 
     const rtTask = document.getElementById('rt-task').value;
-    const stageModels = state.models.filter((m) => m.taskType === rtTask);
+    const rtSet = expandTaskGroupFilter(rtTask);
+    const stageModels = state.models.filter((m) => (!rtSet || rtSet.has(m.taskType)) && m.adapterSupported !== false);
     const optHtml = stageModels.map((m) => `<option value="${m.providerId}::${m.id}">${escapeHtml(m.displayName)} (${m.providerId})</option>`).join('');
-    document.getElementById('rt-primary').innerHTML = optHtml || '<option value="">(Không có model)</option>';
+    document.getElementById('rt-primary').innerHTML = optHtml || '<option value="">(Không có model khả dụng)</option>';
     document.getElementById('rt-fallback').innerHTML = '<option value="">(Không chọn)</option>' + optHtml;
 
     const existingRoute = (state.routings || []).find((r) => r.taskType === rtTask);
@@ -304,31 +315,44 @@
     }
 
     const filterTask = document.getElementById('mc-filter-task').value;
-    const filtered = state.models.filter((m) => !filterTask || m.taskType === filterTask);
-    document.getElementById('models-list').innerHTML = filtered.map((m) => `
+    const filterSet = expandTaskGroupFilter(filterTask);
+    const filtered = state.models.filter((m) => !filterSet || filterSet.has(m.taskType));
+    document.getElementById('models-list').innerHTML = filtered.map((m) => {
+      const adapterBadge = m.adapterSupported !== false
+        ? '<span class="badge badge-ok">ADAPTER_SUPPORTED</span>'
+        : '<span class="badge badge-err">NOT_IMPLEMENTED</span>';
+      const channelText = m.requiredChannel || 'OtherProvider';
+      const priceText = m.estimatedUnitPrice != null ? `${m.estimatedUnitPrice} ${m.pricingUnit}` : m.pricingUnit;
+      const tokenText = (m.inputTokenLimit > 0 || m.outputTokenLimit > 0) ? ` • Limit: ${(m.inputTokenLimit / 1024).toFixed(0)}k in / ${(m.outputTokenLimit / 1024).toFixed(0)}k out` : '';
+      return `
       <div class="list-item">
         <div class="row-between">
           <strong>${escapeHtml(m.displayName)} <code>${escapeHtml(m.id)}</code></strong>
           <div class="row-gap">
             <span class="badge badge-muted">${m.taskType}</span>
+            <span class="badge badge-muted">${escapeHtml(channelText)}</span>
+            ${adapterBadge}
             <span class="badge ${m.costSource === 'FreeQuota' || m.costSource === 'Local' ? 'badge-ok' : 'badge-warn'}">${m.costSource}</span>
             <span class="badge ${statusBadgeClass(m.runtimeStatus)}">${m.runtimeStatus}</span>
           </div>
         </div>
-        <div class="meta-line">Provider: ${m.providerId} • ${escapeHtml(m.quotaScope)} ${m.isDefaultForTask ? '• ⭐ Mặc định' : ''}</div>
+        <div class="meta-line">Provider: ${m.providerId} • Chi phí: ${escapeHtml(String(priceText))}${tokenText} • Tiếng Việt: ${m.supportsVietnamese ? 'Có' : 'Hạn chế'} • Xác minh: ${escapeHtml(m.lastVerified || '—')}</div>
+        <div class="meta-line">${escapeHtml(m.rateLimitSummary || m.quotaScope)} ${m.isDefaultForTask ? '• ⭐ Mặc định' : ''}</div>
         <div class="row-gap mt-sm">
-          <button class="btn btn-secondary btn-sm btn-mc-test" data-pid="${m.providerId}" data-mid="${m.id}">Kiểm tra kết nối</button>
+          <button class="btn btn-secondary btn-sm btn-mc-test" data-pid="${m.providerId}" data-mid="${m.id}" ${m.adapterSupported === false ? 'disabled title="Chưa triển khai adapter (P1/P2)"' : ''}>Kiểm tra kết nối</button>
           <button class="btn btn-secondary btn-sm btn-mc-toggle" data-pid="${m.providerId}" data-mid="${m.id}" data-en="${!m.isEnabled}">${m.isEnabled ? 'Tắt' : 'Bật'}</button>
-          <button class="btn btn-secondary btn-sm btn-mc-default" data-pid="${m.providerId}" data-mid="${m.id}">Đặt mặc định</button>
+          <button class="btn btn-secondary btn-sm btn-mc-default" data-pid="${m.providerId}" data-mid="${m.id}" ${m.adapterSupported === false ? 'disabled' : ''}>Đặt mặc định</button>
           <button class="btn btn-danger btn-sm btn-mc-delete" data-pid="${m.providerId}" data-mid="${m.id}">Xóa</button>
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   }
 
   // ---- AI DIRECTOR, IMAGE STUDIO, VOICE STUDIO, AUTO EDITOR ----
   function populateStageSelectors(taskType, modelSelectId, accountSelectId) {
-    const models = state.models.filter((m) => m.taskType === taskType && m.isEnabled && m.runtimeStatus !== 'Deprecated');
+    const taskSet = expandTaskGroupFilter(taskType);
+    const models = state.models.filter((m) => (!taskSet || taskSet.has(m.taskType)) && m.adapterSupported !== false && m.isEnabled && m.runtimeStatus !== 'Deprecated');
     const modelSel = document.getElementById(modelSelectId);
     const prevM = modelSel.value;
     modelSel.innerHTML = models.map((m) => `<option value="${m.providerId}::${m.id}">${escapeHtml(m.displayName)} [${m.costSource} / ${m.runtimeStatus}]</option>`).join('');
@@ -532,10 +556,39 @@
       google_flow_handoff: 'Dự phòng thủ công (không có API): Đăng nhập web tại https://labs.google/fx/tools/flow và nhập MP4 thủ công.',
       ffmpeg_local: 'Công cụ local ($0): Không cần API key; cài ffmpeg.exe vào %LOCALAPPDATA%\\UltimateStudio\\tools\\ffmpeg\\.'
     };
-    const allowedModels = state.models.filter((m) => m.providerId === pid && m.isEnabled);
+    const accChannelSel = document.getElementById('acc-channel');
+    if (accChannelSel) {
+      if (pid.includes('flow')) accChannelSel.value = 'GoogleFlowSubscription';
+      else if (pid.includes('vertex')) accChannelSel.value = 'GoogleCloudVertexAi';
+      else if (pid.includes('google_ai_studio') || pid.includes('gemini')) accChannelSel.value = 'GoogleAiStudioApi';
+      else if (pid.includes('ffmpeg')) accChannelSel.value = 'LocalTool';
+      else accChannelSel.value = 'OtherProvider';
+    }
+    const allowedModels = state.models.filter((m) => m.providerId === pid && m.isEnabled && m.adapterSupported !== false);
     const modelText = allowedModels.map((m) => `${m.displayName} [${m.costSource}]`).join(', ');
     document.getElementById('acc-key-guide').innerHTML =
-      `<strong>Hướng dẫn lấy key chính thức:</strong> ${escapeHtml(guides[pid] || 'Xem tài liệu chính thức của provider.')}<br/><strong>Model hỗ trợ:</strong> ${escapeHtml(modelText || 'Không có')}`;
+      `<strong>Hướng dẫn lấy key chính thức:</strong> ${escapeHtml(guides[pid] || 'Xem tài liệu chính thức của provider.')}<br/><strong>Model hỗ trợ:</strong> ${escapeHtml(modelText || 'Chưa có adapter hoạt động')}`;
+  }
+
+  function renderCostEstimateOptions(est) {
+    const box = document.getElementById('project-cost-options');
+    if (!box || !est) return;
+    box.innerHTML = `<div class="alert-warn">${escapeHtml(est.warningMessage)}</div>` +
+      (est.options || []).map((o) => `
+        <div class="list-item">
+          <div class="row-between">
+            <strong>${escapeHtml(o.tierName)}</strong>
+            <span class="badge ${o.isAllowedUnderCurrentBudget ? 'badge-ok' : 'badge-err'}">
+              ${o.estimatedApiUsd != null ? `$${Number(o.estimatedApiUsd).toFixed(2)} USD` : 'N/A'}
+            </span>
+          </div>
+          <div class="meta-line">${escapeHtml(o.description)}</div>
+          <div class="meta-line">Script: ${escapeHtml(o.scriptEstimate)} • Image: ${escapeHtml(o.imageEstimate)}</div>
+          <div class="meta-line">Voice: ${escapeHtml(o.voiceEstimate)} • Video: ${escapeHtml(o.videoEstimate)}</div>
+          <div class="meta-line"><strong>Đơn vị:</strong> ${escapeHtml(o.unitBreakdown)}${o.flowCreditsEstimate ? ` • ${escapeHtml(o.flowCreditsEstimate)}` : ''}</div>
+          ${o.blockOrWarningNote ? `<div class="meta-line">⚠ ${escapeHtml(o.blockOrWarningNote)}</div>` : ''}
+        </div>
+      `).join('');
   }
 
   function renderAccountsAndBudget() {
@@ -548,22 +601,51 @@
 
     const accList = document.getElementById('accounts-list');
     accList.innerHTML = state.accounts.length
-      ? state.accounts.map((a) => `
+      ? state.accounts.map((a) => {
+          const isGoogleApi = a.channelType === 'GoogleAiStudioApi' || a.providerId.includes('google_ai_studio') || a.providerId.includes('gemini');
+          const syncText = a.lastSyncedAt ? `Đồng bộ: ${new Date(a.lastSyncedAt).toLocaleString('vi-VN')}` : 'Chưa đồng bộ /v1beta/models';
+          return `
           <div class="list-item">
             <div class="row-between">
               <strong>${escapeHtml(a.label)}</strong>
-              <span class="badge ${statusBadgeClass(a.status)}">${a.status}</span>
+              <div class="row-gap">
+                <span class="badge badge-muted">${escapeHtml(a.channelType || 'OtherProvider')}</span>
+                <span class="badge ${statusBadgeClass(a.status)}">${a.status}</span>
+              </div>
             </div>
-            <div class="meta-line">${a.providerId} • ${a.authType} • ${escapeHtml(a.scopeNote || 'Không có ghi chú')}</div>
-            <button class="btn btn-danger btn-sm mt-sm btn-del-account" data-acc-id="${a.id}">Xóa tài khoản</button>
-          </div>
-        `).join('')
+            <div class="meta-line">${a.providerId} • ${a.authType}${a.externalProjectId ? ` • Project/Gói: ${escapeHtml(a.externalProjectId)}` : ''} • ${escapeHtml(a.scopeNote || 'Không có ghi chú')}</div>
+            <div class="meta-line">${escapeHtml(syncText)}</div>
+            <div class="row-gap mt-sm">
+              ${isGoogleApi ? `<button class="btn btn-secondary btn-sm btn-discover-account" data-acc-id="${a.id}">Đồng bộ danh sách model</button>` : ''}
+              <button class="btn btn-danger btn-sm btn-del-account" data-acc-id="${a.id}">Xóa tài khoản</button>
+            </div>
+          </div>`;
+        }).join('')
       : '<div class="meta-line">Chưa có tài khoản nào được lưu.</div>';
+
+    const discBox = document.getElementById('discovered-models-box');
+    const discovered = state.discoveredModels || [];
+    if (discBox) {
+      discBox.innerHTML = discovered.length
+        ? discovered.slice(0, 30).map((d) => `
+            <div class="list-item">
+              <div class="row-between">
+                <strong>${escapeHtml(d.displayName)} <code>${escapeHtml(d.modelId)}</code></strong>
+                <span class="badge ${statusBadgeClass(d.effectiveStatus)}">${d.effectiveStatus}</span>
+              </div>
+              <div class="meta-line">Methods: ${(d.supportedMethods || []).join(', ') || '—'} • In/Out: ${d.inputTokenLimit}/${d.outputTokenLimit} • Adapter: ${d.isAdapterSupported ? 'Có' : 'Chưa triển khai'}</div>
+            </div>
+          `).join('')
+        : '<div class="meta-line">Chưa chạy Google Model Discovery (chỉ truy vấn GET /v1beta/models, tốn 0 token).</div>';
+    }
 
     const b = state.budget;
     document.getElementById('budget-mode').value = b.mode;
+    const rtSel = document.getElementById('budget-routing-mode');
+    if (rtSel) rtSel.value = b.routingMode || 'FreeMode';
     document.getElementById('budget-limit').value = b.approvedLimitUsd;
     document.getElementById('budget-allow-unknown').checked = b.allowUnknownCost;
+    if (state.costEstimate) renderCostEstimateOptions(state.costEstimate);
 
     const ledgerEl = document.getElementById('ledger-list');
     ledgerEl.innerHTML = state.ledger.length
@@ -583,7 +665,7 @@
     const activeProj = state.projects.find((p) => p.id === state.activeProjectId);
     document.getElementById('active-project-pill').textContent = `Dự án: ${activeProj ? activeProj.name : '—'}`;
     document.getElementById('budget-summary-badge').textContent =
-      `Ngân sách: $${Number(state.budget.availableUsd).toFixed(2)} (${state.budget.mode})`;
+      `Ngân sách: $${Number(state.budget.availableUsd).toFixed(2)} (${state.budget.mode} • ${state.budget.routingMode || 'FreeMode'})`;
 
     const topSel = document.getElementById('topbar-project-select');
     topSel.innerHTML = state.projects.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
@@ -665,6 +747,22 @@
       });
       applyState(next);
       showToast('Đã lưu cấu hình model mới.');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-test-smart-router')?.addEventListener('click', async () => {
+    try {
+      const dec = await sendIpc('router.select_model', {
+        projectId: state.activeProjectId,
+        taskType: document.getElementById('rt-task').value,
+        routingMode: document.getElementById('rt-mode-test').value
+      });
+      const box = document.getElementById('rt-decision-box');
+      if (box) {
+        box.innerHTML = `<strong>${dec.allowed ? 'CHỌN MODEL:' : 'BLOCKED:'}</strong> ${escapeHtml(dec.reason)}` +
+          (dec.consideredNotes || []).slice(0, 4).map((n) => `<br/>• ${escapeHtml(n)}`).join('');
+      }
+      showToast(dec.reason);
     } catch (err) { showToast(err.message); }
   });
 
@@ -993,6 +1091,87 @@
     }
   });
 
+  function renderHandoffBundle(bundle) {
+    currentHandoffBundle = bundle;
+    const guide = document.getElementById('handoff-checklist');
+    guide.innerHTML = `<strong>Assisted Production — Google Flow (${escapeHtml(bundle.projectName)}):</strong><br/>` +
+      `<strong>Character Bible:</strong><br/><pre style="white-space:pre-wrap;margin:4px 0;">${escapeHtml(bundle.characterBible)}</pre>` +
+      bundle.checklist.map(escapeHtml).join('<br/>');
+    guide.classList.remove('hidden');
+
+    const box = document.getElementById('handoff-bundle-scenes');
+    if (!box) return;
+    box.innerHTML = (bundle.scenes || []).length
+      ? bundle.scenes.map((s) => `
+          <div class="list-item">
+            <div class="row-between">
+              <strong>Cảnh ${s.sceneIndex}: ${escapeHtml(s.title)}</strong>
+              <span class="badge ${s.videoStatus === 'IMPORTED_READY' ? 'badge-ok' : 'badge-warn'}">${s.videoStatus} • ${s.aspectRatio} • ${s.durationSec}s</span>
+            </div>
+            <div class="meta-line">${escapeHtml(s.cameraMovement)} • ${escapeHtml(s.actionDescription)}</div>
+            ${s.validationWarning ? `<div class="alert-warn mt-sm">${escapeHtml(s.validationWarning)}</div>` : ''}
+            <div class="row-gap mt-sm">
+              <button class="btn btn-secondary btn-sm btn-copy-scene-prompt" data-idx="${s.sceneIndex}">Copy Prompt cảnh</button>
+              <button class="btn btn-accent btn-sm btn-import-scene-mp4" data-scene-id="${s.sceneId}">Import MP4 cho cảnh</button>
+            </div>
+          </div>
+        `).join('')
+      : '<div class="meta-line">Chưa có cảnh trong dự án. Hãy tạo phân cảnh ở AI Director trước.</div>';
+  }
+
+  document.getElementById('btn-build-handoff-bundle')?.addEventListener('click', async () => {
+    try {
+      const bundle = await sendIpc('handoff.build_production_package', {
+        projectId: state.activeProjectId,
+        providerId: 'google_flow_handoff'
+      });
+      renderHandoffBundle(bundle);
+      showToast(`Đã chuẩn bị gói Handoff gồm ${(bundle.scenes || []).length} cảnh.`);
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-copy-full-bundle')?.addEventListener('click', async () => {
+    try {
+      const bundle = currentHandoffBundle || await sendIpc('handoff.build_production_package', {
+        projectId: state.activeProjectId,
+        providerId: 'google_flow_handoff'
+      });
+      renderHandoffBundle(bundle);
+      if (navigator.clipboard && bundle.fullMarkdownPackage) {
+        await navigator.clipboard.writeText(bundle.fullMarkdownPackage);
+      }
+      showToast('Đã copy toàn bộ Production Package (Character Bible + Scene Prompts).');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('handoff-bundle-scenes')?.addEventListener('click', async (e) => {
+    const copyBtn = e.target.closest('.btn-copy-scene-prompt');
+    if (copyBtn && currentHandoffBundle) {
+      const sc = (currentHandoffBundle.scenes || []).find((x) => String(x.sceneIndex) === copyBtn.dataset.idx);
+      if (sc && navigator.clipboard) {
+        await navigator.clipboard.writeText(sc.formattedPrompt);
+        showToast(`Đã copy prompt Cảnh ${sc.sceneIndex}.`);
+      }
+      return;
+    }
+    const impBtn = e.target.closest('.btn-import-scene-mp4');
+    if (impBtn) {
+      try {
+        const res = await sendIpc('handoff.assign_scene_video', {
+          sceneId: impBtn.dataset.sceneId,
+          originType: 'ImportedHandoff',
+          providerId: 'google_flow_handoff'
+        });
+        if (!res.cancelled) {
+          selectedJobId = res.job.id;
+          applyState(res.state);
+          if (res.bundle) renderHandoffBundle(res.bundle);
+          showToast(res.warning ? `Đã gán MP4 (Cảnh báo: ${res.warning})` : 'Đã Import & gắn MP4 cho cảnh thành công.');
+        }
+      } catch (err) { showToast(err.message); }
+    }
+  });
+
   document.getElementById('btn-open-flow').addEventListener('click', async () => {
     try {
       const pkg = await sendIpc('handoff.prepare', {
@@ -1073,11 +1252,21 @@
         label: document.getElementById('acc-label').value,
         authType: document.getElementById('acc-auth-type').value,
         secret: document.getElementById('acc-secret').value,
-        scopeNote: document.getElementById('acc-scope').value
+        scopeNote: document.getElementById('acc-scope').value,
+        channelType: document.getElementById('acc-channel')?.value || null,
+        externalProjectId: document.getElementById('acc-ext-project')?.value || null
       });
       document.getElementById('acc-secret').value = '';
       applyState(next);
       showToast('Đã lưu tài khoản (DPAPI).');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-open-account-console')?.addEventListener('click', async () => {
+    try {
+      const ch = document.getElementById('acc-channel')?.value || 'GoogleAiStudioApi';
+      await sendIpc('account.open_console', { channelType: ch });
+      showToast('Đã mở trang quản lý chính thức.');
     } catch (err) { showToast(err.message); }
   });
 
@@ -1089,6 +1278,17 @@
   });
 
   document.getElementById('accounts-list').addEventListener('click', async (e) => {
+    const discBtn = e.target.closest('.btn-discover-account');
+    if (discBtn) {
+      try {
+        showToast('Đang đồng bộ danh sách model (/v1beta/models)...');
+        const res = await sendIpc('account.discover_google_models', { accountId: discBtn.dataset.accId });
+        applyState(res.state);
+        document.getElementById('health-result').textContent = res.discovery.message;
+        showToast(res.discovery.message);
+      } catch (err) { showToast(err.message); }
+      return;
+    }
     const delBtn = e.target.closest('.btn-del-account');
     if (!delBtn) return;
     applyState(await sendIpc('account.delete', { accountId: delBtn.dataset.accId }));
@@ -1100,11 +1300,26 @@
       const next = await sendIpc('budget.update', {
         projectId: state.activeProjectId,
         mode: document.getElementById('budget-mode').value,
+        routingMode: document.getElementById('budget-routing-mode')?.value || 'FreeMode',
         approvedLimitUsd: Number(document.getElementById('budget-limit').value || 0),
         allowUnknownCost: document.getElementById('budget-allow-unknown').checked
       });
       applyState(next);
-      showToast('Đã cập nhật Smart Credit Guard.');
+      showToast('Đã cập nhật Smart Credit Guard & Smart Router.');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-estimate-project')?.addEventListener('click', async () => {
+    try {
+      const est = await sendIpc('credit.estimate_project', {
+        projectId: state.activeProjectId,
+        durationSec: Number(document.getElementById('est-duration')?.value || 60),
+        sceneCount: Number(document.getElementById('est-scenes')?.value || 10),
+        retryBufferCount: Number(document.getElementById('est-retries')?.value || 2),
+        requireMotionVideo: true
+      });
+      renderCostEstimateOptions(est);
+      showToast('Đã cập nhật ước tính chi phí 4 phương án.');
     } catch (err) { showToast(err.message); }
   });
 

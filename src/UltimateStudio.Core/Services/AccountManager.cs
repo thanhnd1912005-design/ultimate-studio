@@ -67,7 +67,9 @@ public sealed class AccountManager : IAccountManager
         string authType,
         string? rawSecret,
         string scopeNote,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        GoogleAccessChannel? channelType = null,
+        string? externalProjectId = null)
     {
         if (string.IsNullOrWhiteSpace(label))
         {
@@ -92,6 +94,11 @@ public sealed class AccountManager : IAccountManager
 
         var hasSecret = provider.IntegrationMode == IntegrationMode.HandoffOnly || await _secrets.ExistsAsync(secretRef, ct);
         var status = hasSecret ? AccountStatus.Ready : AccountStatus.NoSecret;
+        var inferred = InferChannelFromProvider(providerId, provider.IntegrationMode);
+        var resolvedChannel = inferred == GoogleAccessChannel.OtherProvider
+            ? GoogleAccessChannel.OtherProvider
+            : (channelType ?? existing?.ChannelType ?? inferred);
+        var resolvedExtProj = externalProjectId is null ? existing?.ExternalProjectId : (string.IsNullOrWhiteSpace(externalProjectId) ? null : externalProjectId.Trim());
         var now = DateTimeOffset.UtcNow;
         var record = new AccountReference(
             Id: id,
@@ -102,10 +109,37 @@ public sealed class AccountManager : IAccountManager
             Status: status,
             ScopeNote: scopeNote.Trim(),
             CreatedAt: existing?.CreatedAt ?? now,
-            UpdatedAt: now);
+            UpdatedAt: now,
+            ChannelType: resolvedChannel,
+            ExternalProjectId: resolvedExtProj,
+            LastSyncedAt: existing?.LastSyncedAt);
 
         await _repo.SaveAccountAsync(record, ct);
         return record;
+    }
+
+    public async Task MarkAccountSyncedAsync(string accountId, DateTimeOffset syncedAt, CancellationToken ct = default)
+    {
+        var existing = await _repo.GetAccountAsync(accountId, ct);
+        if (existing is null)
+        {
+            return;
+        }
+
+        await _repo.SaveAccountAsync(existing with { LastSyncedAt = syncedAt, UpdatedAt = DateTimeOffset.UtcNow }, ct);
+    }
+
+    public static GoogleAccessChannel InferChannelFromProvider(string providerId, IntegrationMode mode)
+    {
+        if (mode == IntegrationMode.LocalTool || providerId.Contains("ffmpeg", StringComparison.OrdinalIgnoreCase))
+            return GoogleAccessChannel.LocalTool;
+        if (providerId.Contains("flow", StringComparison.OrdinalIgnoreCase) || mode == IntegrationMode.HandoffOnly)
+            return GoogleAccessChannel.GoogleFlowSubscription;
+        if (providerId.Contains("vertex", StringComparison.OrdinalIgnoreCase))
+            return GoogleAccessChannel.GoogleCloudVertexAi;
+        if (providerId.Contains("google_ai_studio", StringComparison.OrdinalIgnoreCase) || providerId.Contains("gemini", StringComparison.OrdinalIgnoreCase))
+            return GoogleAccessChannel.GoogleAiStudioApi;
+        return GoogleAccessChannel.OtherProvider;
     }
 
     public async Task DeleteAccountAsync(string accountId, CancellationToken ct = default)

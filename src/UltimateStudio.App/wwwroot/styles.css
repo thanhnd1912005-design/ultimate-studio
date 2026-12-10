@@ -160,6 +160,8 @@ html, body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .card {
@@ -196,8 +198,8 @@ h3 { margin: 0 0 8px; font-size: 14px; }
 
 .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
-.row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.row-gap { display: flex; align-items: center; gap: 8px; }
+.row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row-gap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .align-center { align-items: center; margin-top: 10px; }
 
 .checkbox-row {

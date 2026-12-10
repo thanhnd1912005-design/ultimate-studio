@@ -78,6 +78,10 @@ public sealed class GeminiTextAdapter : ITextGenerationAdapter
                   "sceneIndex": 1,
                   "title": "Tên cảnh ngắn",
                   "visualPrompt": "Mô tả hình ảnh/chuyển động chi tiết bằng tiếng Anh để tạo ảnh/video AI",
+                  "cameraMovement": "Góc máy và chuyển động camera (ví dụ: Slow push-in, eye-level tracking)",
+                  "actionDescription": "Hành động chính của nhân vật trong cảnh",
+                  "negativePrompt": "Những chi tiết cần tránh (ví dụ: blurry, deformed, text watermark)",
+                  "audioInstruction": "Âm thanh môi trường / SFX gợi ý",
                   "dialogue": "Lời thoại hoặc lời bình ngắn gọn khớp thời lượng",
                   "speaker": "Người dẫn chuyện hoặc tên nhân vật",
                   "durationSec": 6
@@ -86,17 +90,17 @@ public sealed class GeminiTextAdapter : ITextGenerationAdapter
             }
             """;
 
+        object genConfig = model.Id.StartsWith("gemma-", StringComparison.OrdinalIgnoreCase)
+            ? new { temperature = 0.7 }
+            : new { temperature = 0.7, responseMimeType = "application/json" };
+
         var payload = new
         {
             contents = new[]
             {
                 new { role = "user", parts = new[] { new { text = instruction } } }
             },
-            generationConfig = new
-            {
-                temperature = 0.7,
-                responseMimeType = "application/json"
-            }
+            generationConfig = genConfig
         };
 
         try
@@ -180,7 +184,11 @@ public sealed class GeminiTextAdapter : ITextGenerationAdapter
                         StoryboardAssetId: null,
                         VideoJobId: null,
                         AudioAssetId: null,
-                        UpdatedAt: now));
+                        UpdatedAt: now,
+                        CameraMovement: item.TryGetProperty("cameraMovement", out var cm) ? cm.GetString() : null,
+                        ActionDescription: item.TryGetProperty("actionDescription", out var ad) ? ad.GetString() : null,
+                        NegativePrompt: item.TryGetProperty("negativePrompt", out var np) ? np.GetString() : null,
+                        AudioInstruction: item.TryGetProperty("audioInstruction", out var ai) ? ai.GetString() : null));
                     idx++;
                 }
 

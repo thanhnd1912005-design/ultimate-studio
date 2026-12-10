@@ -60,6 +60,10 @@ public sealed class ProductionEngine : IProductionEngine
             ?? throw new InvalidOperationException($"Adapter cho '{request.ProviderId}' chưa được đăng ký.");
         var model = _registry.FindModel(request.ProviderId, request.ModelId)
             ?? throw new InvalidOperationException($"Không tìm thấy model '{request.ModelId}' thuộc '{request.ProviderId}'.");
+        if (!model.AdapterSupported)
+        {
+            throw new InvalidOperationException($"Model '{model.DisplayName}' chưa có adapter triển khai (ADAPTER_NOT_IMPLEMENTED).");
+        }
         if (!model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
         {
             throw new InvalidOperationException($"Model '{model.DisplayName}' đang bị tắt hoặc đã ngừng hỗ trợ ({model.RuntimeStatus}).");
@@ -499,9 +503,9 @@ public sealed class ProductionEngine : IProductionEngine
     {
         var model = _registry.FindModel(request.ProviderId, request.ModelId)
             ?? throw new InvalidOperationException($"Không tìm thấy model '{request.ModelId}'.");
-        if (!model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
+        if (!model.AdapterSupported || !model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
         {
-            return new ScriptGenerationResult(false, "", [], ErrorCategory.Unsupported, $"Model '{model.DisplayName}' đang tắt hoặc đã ngừng hỗ trợ.");
+            return new ScriptGenerationResult(false, "", [], ErrorCategory.Unsupported, $"Model '{model.DisplayName}' chưa hỗ trợ adapter, đang tắt hoặc đã ngừng hỗ trợ.");
         }
 
         var adapter = _registry.FindTextAdapter(request.ProviderId)
@@ -539,9 +543,9 @@ public sealed class ProductionEngine : IProductionEngine
     {
         var model = _registry.FindModel(request.ProviderId, request.ModelId)
             ?? throw new InvalidOperationException($"Không tìm thấy model '{request.ModelId}'.");
-        if (!model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
+        if (!model.AdapterSupported || !model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
         {
-            return new ImageGenerationResult(false, null, ErrorCategory.Unsupported, $"Model '{model.DisplayName}' đang tắt hoặc ngừng hỗ trợ.");
+            return new ImageGenerationResult(false, null, ErrorCategory.Unsupported, $"Model '{model.DisplayName}' chưa hỗ trợ adapter, đang tắt hoặc ngừng hỗ trợ.");
         }
 
         var adapter = _registry.FindImageAdapter(request.ProviderId)
@@ -580,9 +584,9 @@ public sealed class ProductionEngine : IProductionEngine
     {
         var model = _registry.FindModel(request.ProviderId, request.ModelId)
             ?? throw new InvalidOperationException($"Không tìm thấy model '{request.ModelId}'.");
-        if (!model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
+        if (!model.AdapterSupported || !model.IsEnabled || model.RuntimeStatus == ModelRuntimeStatus.Deprecated)
         {
-            return new TtsGenerationResult(false, null, ErrorCategory.Unsupported, $"Model '{model.DisplayName}' đang tắt hoặc ngừng hỗ trợ.");
+            return new TtsGenerationResult(false, null, ErrorCategory.Unsupported, $"Model '{model.DisplayName}' chưa hỗ trợ adapter, đang tắt hoặc ngừng hỗ trợ.");
         }
 
         var adapter = _registry.FindTtsAdapter(request.ProviderId)
@@ -872,6 +876,197 @@ public sealed class ProductionEngine : IProductionEngine
         };
         await _repo.SaveJobAsync(job, ct);
         return job;
+    }
+
+    public async Task<ProductionHandoffBundle> BuildProductionHandoffBundleAsync(
+        string projectId,
+        string providerId = "google_flow_handoff",
+        CancellationToken ct = default)
+    {
+        var project = await _repo.GetProjectAsync(projectId, ct)
+            ?? throw new InvalidOperationException($"Không tìm thấy project '{projectId}'.");
+        var provider = _registry.FindProvider(providerId)
+            ?? _registry.FindProvider("google_flow_handoff")
+            ?? throw new InvalidOperationException($"Không tìm thấy handoff provider '{providerId}'.");
+
+        var launchUrl = string.IsNullOrWhiteSpace(provider.BaseUrl)
+            ? "https://labs.google/fx/tools/flow"
+            : provider.BaseUrl;
+
+        var characters = await _repo.ListCharactersAsync(projectId, ct);
+        var scenes = await _repo.ListScenesAsync(projectId, ct);
+        var assets = await _repo.ListAssetsAsync(projectId, ct);
+        var jobs = await _repo.ListJobsAsync(projectId, ct);
+
+        var assetsById = assets.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
+        var jobsById = jobs.ToDictionary(j => j.Id, StringComparer.OrdinalIgnoreCase);
+
+        var charBibleLines = new List<string>();
+        var refPaths = new List<string>();
+        foreach (var c in characters)
+        {
+            var refPath = c.ReferenceImageAssetId is not null && assetsById.TryGetValue(c.ReferenceImageAssetId, out var refAsset)
+                ? refAsset.FullPath
+                : null;
+            if (!string.IsNullOrWhiteSpace(refPath))
+            {
+                refPaths.Add(refPath);
+            }
+
+            charBibleLines.Add($"- **{c.Name}** ({c.Role}): {c.AppearanceDescription} | Trang phục: {c.OutfitDescription} | Giọng: {c.VoiceName}{(refPath is not null ? $" | Ref: `{Path.GetFileName(refPath)}`" : "")}");
+        }
+
+        var charBible = charBibleLines.Count > 0
+            ? string.Join("\n", charBibleLines)
+            : "(Chưa có Character Profile — bạn có thể thêm trong tab Nhân vật & Tạo ảnh)";
+
+        var sceneItems = new List<SceneHandoffItem>();
+        var md = new StringBuilder();
+        md.AppendLine($"# GOOGLE FLOW ASSISTED PRODUCTION PACKAGE — {project.Name}");
+        md.AppendLine($"- Launch URL: {launchUrl}");
+        md.AppendLine($"- Lưu ý: Đây là quy trình Assisted Production (Handoff + Import MP4), KHÔNG phải API tự động.");
+        md.AppendLine();
+        md.AppendLine("## Character Bible");
+        md.AppendLine(charBible);
+        md.AppendLine();
+        md.AppendLine("## Scene Prompts");
+
+        foreach (var s in scenes.OrderBy(x => x.SceneIndex))
+        {
+            var ratio = string.IsNullOrWhiteSpace(s.AspectRatio) ? "9:16" : s.AspectRatio;
+            var cam = string.IsNullOrWhiteSpace(s.CameraMovement) ? "Medium shot, natural handheld movement" : s.CameraMovement;
+            var act = string.IsNullOrWhiteSpace(s.ActionDescription) ? s.Title : s.ActionDescription;
+            var neg = string.IsNullOrWhiteSpace(s.NegativePrompt) ? "blurry, distorted anatomy, text overlay, watermark" : s.NegativePrompt;
+            var aud = string.IsNullOrWhiteSpace(s.AudioInstruction) ? "Natural ambient + clear Vietnamese voice tone" : s.AudioInstruction;
+
+            string? assignedAssetId = null;
+            string videoStatus = "MISSING";
+            string? validationWarning = null;
+
+            if (!string.IsNullOrWhiteSpace(s.VideoJobId) && jobsById.TryGetValue(s.VideoJobId, out var job))
+            {
+                assignedAssetId = job.AssetId;
+                videoStatus = job.Status == JobStatus.Completed && assignedAssetId is not null ? "IMPORTED_READY" : job.Status.ToString();
+                if (assignedAssetId is not null && assetsById.TryGetValue(assignedAssetId, out var vAsset) && _mediaEditor is not null && File.Exists(vAsset.FullPath))
+                {
+                    var probe = await _mediaEditor.ProbeMediaAsync(vAsset.FullPath, ct);
+                    validationWarning = ValidateAspectRatioWarning(probe, ratio);
+                }
+            }
+
+            var formatted = $"""
+                [Scene {s.SceneIndex}: {s.Title}]
+                Visual: {s.VisualPrompt}
+                Action: {act}
+                Camera: {cam}
+                Ratio: {ratio} | Duration: {s.DurationSec}s
+                Dialogue ({s.Speaker}): "{s.Dialogue}"
+                Audio: {aud}
+                Negative: {neg}
+                """.Trim();
+
+            sceneItems.Add(new SceneHandoffItem(
+                SceneId: s.Id,
+                SceneIndex: s.SceneIndex,
+                Title: s.Title,
+                FormattedPrompt: formatted,
+                NegativePrompt: neg,
+                CameraMovement: cam,
+                ActionDescription: act,
+                Dialogue: s.Dialogue,
+                Speaker: s.Speaker,
+                AspectRatio: ratio,
+                DurationSec: s.DurationSec,
+                AudioInstructions: aud,
+                StoryboardAssetId: s.StoryboardAssetId,
+                AssignedVideoAssetId: assignedAssetId,
+                VideoStatus: videoStatus,
+                ValidationWarning: validationWarning));
+
+            md.AppendLine($"### Cảnh {s.SceneIndex}: {s.Title} [{videoStatus}]");
+            md.AppendLine(formatted);
+            if (!string.IsNullOrWhiteSpace(validationWarning))
+            {
+                md.AppendLine($"> Cảnh báo: {validationWarning}");
+            }
+            md.AppendLine();
+        }
+
+        return new ProductionHandoffBundle(
+            ProviderId: provider.Id,
+            LaunchUrl: launchUrl,
+            ProjectId: project.Id,
+            ProjectName: project.Name,
+            CharacterBible: charBible,
+            ReferenceImagePaths: refPaths,
+            Scenes: sceneItems,
+            FullMarkdownPackage: md.ToString(),
+            Checklist:
+            [
+                "Assisted Production: Tạo từng clip trên Google Flow bằng gói prompt bên dưới.",
+                "Kiểm tra tỉ lệ (9:16 hoặc 16:9) trước khi tải MP4 về máy.",
+                "Dùng nút 'Import MP4 cho cảnh' để gán clip vào đúng Scene và tự kiểm tra FFprobe.",
+                "Có thể Import lại riêng từng cảnh bị sai tỉ lệ hoặc lỗi mà không mất các cảnh khác."
+            ]);
+    }
+
+    public async Task<(VideoJob Job, AssetRecord Asset, MediaProbeResult? Probe, string? Warning)> ImportSceneVideoHandoffAsync(
+        string projectId,
+        string sceneId,
+        string sourceFilePath,
+        OriginType originType = OriginType.ImportedHandoff,
+        string providerId = "google_flow_handoff",
+        CancellationToken ct = default)
+    {
+        var scenes = (await _repo.ListScenesAsync(projectId, ct)).ToList();
+        var targetIndex = scenes.FindIndex(s => string.Equals(s.Id, sceneId, StringComparison.OrdinalIgnoreCase));
+        if (targetIndex < 0)
+        {
+            throw new InvalidOperationException($"Không tìm thấy scene '{sceneId}' trong project '{projectId}'.");
+        }
+
+        var scene = scenes[targetIndex];
+        var (job, asset) = await ImportRealVideoAsync(
+            projectId,
+            sourceFilePath,
+            originType,
+            $"Handoff Cảnh {scene.SceneIndex}: {scene.Title}",
+            providerId,
+            ct);
+
+        MediaProbeResult? probe = null;
+        string? warning = null;
+        if (_mediaEditor is not null)
+        {
+            probe = await _mediaEditor.ProbeMediaAsync(asset.FullPath, ct);
+            warning = ValidateAspectRatioWarning(probe, scene.AspectRatio);
+        }
+
+        scenes[targetIndex] = scene with { VideoJobId = job.Id, UpdatedAt = DateTimeOffset.UtcNow };
+        await _repo.SaveScenesAsync(projectId, scenes, ct);
+        await SaveCheckpointAsync(job, $"SCENE_{scene.SceneIndex}_HANDOFF_ASSIGNED", ct);
+
+        return (job, asset, probe, warning);
+    }
+
+    private static string? ValidateAspectRatioWarning(MediaProbeResult probe, string expectedRatio)
+    {
+        if (!probe.Success || probe.Width <= 0 || probe.Height <= 0)
+        {
+            return "Không đọc được metadata bằng FFprobe; cần kiểm tra lại định dạng clip.";
+        }
+
+        if (expectedRatio == "9:16" && probe.Width > probe.Height)
+        {
+            return $"Sai tỉ lệ: clip thực tế {probe.Width}x{probe.Height} (ngang) nhưng cảnh yêu cầu 9:16 (dọc).";
+        }
+
+        if (expectedRatio == "16:9" && probe.Height > probe.Width)
+        {
+            return $"Sai tỉ lệ: clip thực tế {probe.Width}x{probe.Height} (dọc) nhưng cảnh yêu cầu 16:9 (ngang).";
+        }
+
+        return null;
     }
 
     private Task SaveCheckpointAsync(VideoJob job, string step, CancellationToken ct)

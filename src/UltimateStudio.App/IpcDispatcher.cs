@@ -53,6 +53,8 @@ public sealed class IpcDispatcher
 
                 "account.save" => await SaveAccountAsync(payload, ct),
                 "account.delete" => await DeleteAccountAsync(payload, ct),
+                "account.discover_google_models" => await DiscoverGoogleModelsAsync(payload, ct),
+                "account.open_console" => OpenOfficialAccountConsole(payload),
                 "provider.health" => await CheckProviderHealthAsync(payload, ct),
 
                 // AI Model Center & Smart Fallback Routing
@@ -62,9 +64,11 @@ public sealed class IpcDispatcher
                 "model.set_default" => await SetDefaultModelAsync(payload, ct),
                 "model.test" => await TestModelAccessAsync(payload, ct),
                 "routing.save" => await SaveStageRoutingAsync(payload, ct),
+                "router.select_model" => await SelectSmartModelAsync(payload, ct),
 
                 // Credit Guard
                 "budget.update" => await UpdateBudgetAsync(payload, ct),
+                "credit.estimate_project" => await EstimateProjectCostAsync(payload, ct),
 
                 // AI Director & Character Profiles
                 "script.generate" => await GenerateScriptAsync(payload, ct),
@@ -76,7 +80,7 @@ public sealed class IpcDispatcher
                 "image.generate" => await GenerateImageAsync(payload, ct),
                 "voice.generate" => await GenerateVoiceAsync(payload, ct),
 
-                // Video PRO
+                // Video PRO & Assisted Production Handoff
                 "job.estimate" => EstimateJob(payload),
                 "job.submit_direct" => await SubmitDirectJobAsync(payload, ct),
                 "job.reconcile" => await ReconcileJobAsync(payload, ct),
@@ -84,6 +88,8 @@ public sealed class IpcDispatcher
                 "job.fallback_recommendations" => await GetFallbackRecommendationsAsync(payload, ct),
                 "handoff.prepare" => PrepareHandoff(payload),
                 "handoff.open_url" => OpenAllowedProviderUrl(payload),
+                "handoff.build_production_package" => await BuildProductionHandoffBundleAsync(payload, ct),
+                "handoff.assign_scene_video" => await PickAndImportSceneVideoAsync(payload, ct),
                 "video.pick_import" => await PickAndImportVideoAsync(payload, ct),
                 "image.pick_reference" => PickReferenceImage(),
                 "asset.export" => await ExportAssetAsync(payload, ct),
@@ -134,9 +140,13 @@ public sealed class IpcDispatcher
         var characters = await _runtime.Repository.ListCharactersAsync(_activeProjectId, ct);
         var ffmpegStatus = await _runtime.MediaEditor.GetToolStatusAsync(ct);
 
+        var discoveredModels = await _runtime.Repository.ListDiscoveredModelsAsync(null, ct);
+        var defaultCostEstimate = await _runtime.CreditManager.EstimateProjectCostAsync(
+            new ProjectCostEstimateRequest(_activeProjectId, 60, 10, 2, true), ct);
+
         return new
         {
-            appVersion = "0.2.1-p0",
+            appVersion = "0.2.2-p0",
             activeProjectId = _activeProjectId,
             dataRoot = _runtime.DataRoot,
             catalogVersion = _runtime.ProviderRegistry.CatalogVersion,
@@ -144,8 +154,10 @@ public sealed class IpcDispatcher
             providers,
             models,
             accounts,
+            discoveredModels,
             routings,
             budget,
+            costEstimate = defaultCostEstimate,
             ledger,
             jobs,
             assets,
@@ -280,10 +292,49 @@ public sealed class IpcDispatcher
         var authType = GetOptionalString(payload, "authType") ?? "API_KEY";
         var rawSecret = GetOptionalString(payload, "secret");
         var scopeNote = GetOptionalString(payload, "scopeNote") ?? string.Empty;
+        var channelStr = GetOptionalString(payload, "channelType");
+        GoogleAccessChannel? channelType = !string.IsNullOrWhiteSpace(channelStr) && Enum.TryParse<GoogleAccessChannel>(channelStr, true, out var parsedChannel)
+            ? parsedChannel
+            : null;
+        var extProjectId = GetOptionalString(payload, "externalProjectId");
 
         await _runtime.AccountManager.AddOrUpdateAccountAsync(
-            accountId, providerId, label, authType, rawSecret, scopeNote, ct);
+            accountId, providerId, label, authType, rawSecret, scopeNote, ct, channelType, extProjectId);
         return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> DiscoverGoogleModelsAsync(JsonElement payload, CancellationToken ct)
+    {
+        var accountId = GetRequiredString(payload, "accountId");
+        var account = await _runtime.AccountManager.GetAccountAsync(accountId, ct)
+            ?? throw new InvalidOperationException("Không tìm thấy tài khoản.");
+        var secret = await _runtime.AccountManager.ResolveSecretAsync(accountId, ct) ?? string.Empty;
+
+        var discovery = await _runtime.GoogleDiscovery.DiscoverModelsAsync(
+            account, secret, _runtime.ProviderRegistry, ct);
+        if (discovery.Success)
+        {
+            await _runtime.Repository.SaveDiscoveredModelsAsync(accountId, discovery.Models, ct);
+            await _runtime.AccountManager.MarkAccountSyncedAsync(accountId, discovery.SyncedAt, ct);
+        }
+
+        return new { discovery, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private object OpenOfficialAccountConsole(JsonElement payload)
+    {
+        var channelStr = GetOptionalString(payload, "channelType") ?? "GoogleAiStudioApi";
+        var url = channelStr switch
+        {
+            nameof(GoogleAccessChannel.GoogleFlowSubscription) => "https://labs.google/fx/tools/flow",
+            nameof(GoogleAccessChannel.GoogleCloudVertexAi) => "https://console.cloud.google.com/vertex-ai",
+            "cloudflare" => "https://dash.cloudflare.com/",
+            "minimax" => "https://platform.minimax.io/",
+            "kling" => "https://kling.ai/dev",
+            _ => "https://aistudio.google.com/apikey"
+        };
+        _picker.OpenExternalHttpsUrl(url);
+        return new { launchedUrl = url };
     }
 
     private async Task<object> DeleteAccountAsync(JsonElement payload, CancellationToken ct)
@@ -553,9 +604,39 @@ public sealed class IpcDispatcher
         var mode = Enum.Parse<BudgetMode>(modeStr, ignoreCase: true);
         var limit = payload.GetProperty("approvedLimitUsd").GetDecimal();
         var allowUnknown = payload.TryGetProperty("allowUnknownCost", out var u) && u.GetBoolean();
+        RoutingMode? routingMode = payload.TryGetProperty("routingMode", out var rmEl) &&
+            rmEl.ValueKind == JsonValueKind.String &&
+            Enum.TryParse<RoutingMode>(rmEl.GetString(), true, out var parsedRm)
+            ? parsedRm
+            : null;
 
-        await _runtime.CreditManager.UpdatePolicyAsync(projectId, mode, limit, allowUnknown, ct);
+        await _runtime.CreditManager.UpdatePolicyAsync(projectId, mode, limit, allowUnknown, ct, routingMode);
         return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> EstimateProjectCostAsync(JsonElement payload, CancellationToken ct)
+    {
+        var projectId = GetOptionalString(payload, "projectId") ?? _activeProjectId;
+        var durationSec = payload.TryGetProperty("durationSec", out var dEl) ? dEl.GetInt32() : 60;
+        var sceneCount = payload.TryGetProperty("sceneCount", out var sEl) ? sEl.GetInt32() : 10;
+        var retryBuffer = payload.TryGetProperty("retryBufferCount", out var rEl) ? rEl.GetInt32() : 2;
+        var requireMotion = !payload.TryGetProperty("requireMotionVideo", out var mEl) || mEl.GetBoolean();
+
+        return await _runtime.CreditManager.EstimateProjectCostAsync(
+            new ProjectCostEstimateRequest(projectId, durationSec, sceneCount, retryBuffer, requireMotion), ct);
+    }
+
+    private async Task<object> SelectSmartModelAsync(JsonElement payload, CancellationToken ct)
+    {
+        var projectId = GetOptionalString(payload, "projectId") ?? _activeProjectId;
+        var taskType = Enum.Parse<ModelTaskType>(GetRequiredString(payload, "taskType"), true);
+        RoutingMode? mode = payload.TryGetProperty("routingMode", out var rmEl) &&
+            rmEl.ValueKind == JsonValueKind.String &&
+            Enum.TryParse<RoutingMode>(rmEl.GetString(), true, out var parsedRm)
+            ? parsedRm
+            : null;
+        var requireVi = !payload.TryGetProperty("requireVietnamese", out var vEl) || vEl.GetBoolean();
+        return await _runtime.SmartRouter.SelectBestModelAsync(projectId, taskType, mode, requireVi, null, null, ct);
     }
 
     private async Task<object> GenerateScriptAsync(JsonElement payload, CancellationToken ct)
@@ -815,6 +896,32 @@ public sealed class IpcDispatcher
 
         _picker.OpenExternalHttpsUrl(uri.ToString());
         return new { launchedUrl = uri.ToString() };
+    }
+
+    private async Task<object> BuildProductionHandoffBundleAsync(JsonElement payload, CancellationToken ct)
+    {
+        var projectId = GetOptionalString(payload, "projectId") ?? _activeProjectId;
+        var providerId = GetOptionalString(payload, "providerId") ?? "google_flow_handoff";
+        return await _runtime.ProductionEngine.BuildProductionHandoffBundleAsync(projectId, providerId, ct);
+    }
+
+    private async Task<object> PickAndImportSceneVideoAsync(JsonElement payload, CancellationToken ct)
+    {
+        var sceneId = GetRequiredString(payload, "sceneId");
+        var originStr = GetOptionalString(payload, "originType") ?? nameof(OriginType.ImportedHandoff);
+        var originType = Enum.Parse<OriginType>(originStr, true);
+        var providerId = GetOptionalString(payload, "providerId") ?? "google_flow_handoff";
+
+        var picked = _picker.PickVideoFile();
+        if (string.IsNullOrWhiteSpace(picked))
+        {
+            return new { cancelled = true };
+        }
+
+        var (job, asset, probe, warning) = await _runtime.ProductionEngine.ImportSceneVideoHandoffAsync(
+            _activeProjectId, sceneId, picked, originType, providerId, ct);
+        var bundle = await _runtime.ProductionEngine.BuildProductionHandoffBundleAsync(_activeProjectId, providerId, ct);
+        return new { cancelled = false, job, asset, probe, warning, bundle, state = await GetBootstrapStateAsync(ct) };
     }
 
     private async Task<object> PickAndImportVideoAsync(JsonElement payload, CancellationToken ct)

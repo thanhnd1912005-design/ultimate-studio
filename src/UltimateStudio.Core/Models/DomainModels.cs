@@ -42,7 +42,14 @@ public sealed record ModelCapability(
     bool SupportsFirstLastFrame = false,
     bool SupportsReferenceToVideo = false,
     IReadOnlyList<string>? AvailableVoices = null,
-    bool SupportsSeed = false);
+    bool SupportsSeed = false,
+    GoogleAccessChannel RequiredChannel = GoogleAccessChannel.OtherProvider,
+    bool AdapterSupported = true,
+    bool SupportsVietnamese = true,
+    string RateLimitSummary = "",
+    int InputTokenLimit = 0,
+    int OutputTokenLimit = 0,
+    string Notes = "");
 
 public sealed record StageRoutingConfig(
     ModelTaskType TaskType,
@@ -61,14 +68,18 @@ public sealed record AccountReference(
     AccountStatus Status,
     string ScopeNote,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    GoogleAccessChannel ChannelType = GoogleAccessChannel.OtherProvider,
+    string? ExternalProjectId = null,
+    DateTimeOffset? LastSyncedAt = null);
 
 public sealed record BudgetPolicy(
     string ProjectId,
     BudgetMode Mode,
     decimal ApprovedLimitUsd,
     bool AllowUnknownCost,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    RoutingMode RoutingMode = RoutingMode.FreeMode);
 
 public sealed record BudgetLedgerEntry(
     string Id,
@@ -87,7 +98,8 @@ public sealed record BudgetSummary(
     decimal ReservedUsd,
     decimal SpentUsd,
     decimal AvailableUsd,
-    bool AllowUnknownCost);
+    bool AllowUnknownCost,
+    RoutingMode RoutingMode = RoutingMode.FreeMode);
 
 public sealed record VideoJob(
     string Id,
@@ -145,7 +157,12 @@ public sealed record SceneDraft(
     string? StoryboardAssetId,
     string? VideoJobId,
     string? AudioAssetId,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? CameraMovement = null,
+    string? ActionDescription = null,
+    string? NegativePrompt = null,
+    string? AudioInstruction = null,
+    string AspectRatio = "9:16");
 
 public sealed record VideoGenerationRequest(
     string ProjectId,
@@ -315,4 +332,96 @@ public sealed record HandoffPackage(
     string AspectRatio,
     int DurationSec,
     string Resolution,
+    IReadOnlyList<string> Checklist);
+
+public sealed record DiscoveredModelRecord(
+    string AccountId,
+    string ProviderId,
+    string ModelId,
+    string DisplayName,
+    IReadOnlyList<string> SupportedMethods,
+    int InputTokenLimit,
+    int OutputTokenLimit,
+    bool IsCatalogMatch,
+    bool IsAdapterSupported,
+    bool IsDeprecated,
+    bool? EntitledForUse,
+    ModelRuntimeStatus EffectiveStatus,
+    DateTimeOffset DiscoveredAt);
+
+public sealed record GoogleDiscoveryResult(
+    string AccountId,
+    string ProviderId,
+    bool Success,
+    string Message,
+    IReadOnlyList<DiscoveredModelRecord> Models,
+    int NewModelsCount,
+    int DeprecatedCount,
+    DateTimeOffset SyncedAt);
+
+public sealed record ProjectCostEstimateRequest(
+    string ProjectId,
+    int DurationSec = 60,
+    int SceneCount = 10,
+    int RetryBufferCount = 2,
+    bool RequireMotionVideo = true);
+
+public sealed record ProjectCostPlanOption(
+    string TierName,
+    string Description,
+    string ScriptEstimate,
+    string ImageEstimate,
+    string VoiceEstimate,
+    string VideoEstimate,
+    decimal? EstimatedApiUsd,
+    string? FlowCreditsEstimate,
+    string UnitBreakdown,
+    bool IsAllowedUnderCurrentBudget,
+    string? BlockOrWarningNote);
+
+public sealed record ProjectCostEstimateResult(
+    string ProjectId,
+    BudgetSummary CurrentBudget,
+    bool HasFreeVideoApiAvailable,
+    string WarningMessage,
+    IReadOnlyList<ProjectCostPlanOption> Options);
+
+public sealed record ModelRoutingDecision(
+    bool Allowed,
+    RoutingMode Mode,
+    string? ProviderId,
+    string? ModelId,
+    string? AccountId,
+    CostSourceType CostSource,
+    ModelRuntimeStatus Status,
+    string Reason,
+    IReadOnlyList<string> ConsideredNotes);
+
+public sealed record SceneHandoffItem(
+    string SceneId,
+    int SceneIndex,
+    string Title,
+    string FormattedPrompt,
+    string? NegativePrompt,
+    string CameraMovement,
+    string ActionDescription,
+    string Dialogue,
+    string Speaker,
+    string AspectRatio,
+    int DurationSec,
+    string? AudioInstructions,
+    string? StoryboardAssetId,
+    string? AssignedVideoAssetId,
+    string VideoStatus,
+    string? ValidationWarning);
+
+public sealed record ProductionHandoffBundle(
+    string ProviderId,
+    string LaunchUrl,
+    string ProjectId,
+    string ProjectName,
+    string CharacterBible,
+    IReadOnlyList<string> ReferenceImagePaths,
+    IReadOnlyList<SceneHandoffItem> Scenes,
+    string FullMarkdownPackage,
     IReadOnlyList<string> Checklist);

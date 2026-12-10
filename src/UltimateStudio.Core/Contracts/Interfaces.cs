@@ -136,21 +136,46 @@ public interface IAccountManager
         string authType,
         string? rawSecret,
         string scopeNote,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        GoogleAccessChannel? channelType = null,
+        string? externalProjectId = null);
+    Task MarkAccountSyncedAsync(string accountId, DateTimeOffset syncedAt, CancellationToken ct = default);
     Task DeleteAccountAsync(string accountId, CancellationToken ct = default);
     Task<string?> ResolveSecretAsync(string accountId, CancellationToken ct = default);
+}
+
+public interface IGoogleDiscoveryAdapter
+{
+    Task<GoogleDiscoveryResult> DiscoverModelsAsync(
+        AccountReference account,
+        string secret,
+        IProviderRegistry registry,
+        CancellationToken ct = default);
 }
 
 public interface ICreditManager
 {
     Task<BudgetPolicy> GetOrCreatePolicyAsync(string projectId, CancellationToken ct = default);
-    Task<BudgetPolicy> UpdatePolicyAsync(string projectId, BudgetMode mode, decimal approvedLimitUsd, bool allowUnknownCost, CancellationToken ct = default);
+    Task<BudgetPolicy> UpdatePolicyAsync(string projectId, BudgetMode mode, decimal approvedLimitUsd, bool allowUnknownCost, CancellationToken ct = default, RoutingMode? routingMode = null);
     Task<BudgetSummary> GetSummaryAsync(string projectId, CancellationToken ct = default);
     Task<IReadOnlyList<BudgetLedgerEntry>> GetLedgerAsync(string projectId, CancellationToken ct = default);
+    Task<ProjectCostEstimateResult> EstimateProjectCostAsync(ProjectCostEstimateRequest request, CancellationToken ct = default);
     Task<(bool Allowed, string? BlockReason)> TryReserveAsync(string projectId, string jobId, CostEstimate estimate, CancellationToken ct = default);
     Task CommitActualCostAsync(string projectId, string jobId, decimal reservedAmount, decimal? actualAmount, string unit, CancellationToken ct = default);
     Task ReleaseReservationAsync(string projectId, string jobId, decimal reservedAmount, string reason, CancellationToken ct = default);
     Task RecordFreeUsageAsync(string projectId, string? jobId, string unit, decimal amount, string note, CancellationToken ct = default);
+}
+
+public interface ISmartModelRouter
+{
+    Task<ModelRoutingDecision> SelectBestModelAsync(
+        string projectId,
+        ModelTaskType taskType,
+        RoutingMode? overrideMode = null,
+        bool requireVietnamese = true,
+        ErrorCategory? previousError = null,
+        string? failedProviderId = null,
+        CancellationToken ct = default);
 }
 
 public interface IFallbackRouter
@@ -185,6 +210,14 @@ public interface IProductionEngine
     Task<ImageGenerationResult> RunImageStageAsync(ImageGenerationRequest request, CancellationToken ct = default);
     Task<TtsGenerationResult> RunVoiceStageAsync(TtsGenerationRequest request, CancellationToken ct = default);
     Task<MediaEditResult> RunAutoEditStageAsync(MediaEditRequest request, CancellationToken ct = default);
+    Task<ProductionHandoffBundle> BuildProductionHandoffBundleAsync(string projectId, string providerId = "google_flow_handoff", CancellationToken ct = default);
+    Task<(VideoJob Job, AssetRecord Asset, MediaProbeResult? Probe, string? Warning)> ImportSceneVideoHandoffAsync(
+        string projectId,
+        string sceneId,
+        string sourceFilePath,
+        OriginType originType = OriginType.ImportedHandoff,
+        string providerId = "google_flow_handoff",
+        CancellationToken ct = default);
 }
 
 public interface IStudioRepository
@@ -232,6 +265,8 @@ public interface IStudioRepository
     Task SaveAssetAsync(AssetRecord asset, CancellationToken ct = default);
 
     Task SaveCheckpointAsync(CheckpointRecord checkpoint, CancellationToken ct = default);
+    Task SaveDiscoveredModelsAsync(string accountId, IReadOnlyList<DiscoveredModelRecord> models, CancellationToken ct = default);
+    Task<IReadOnlyList<DiscoveredModelRecord>> ListDiscoveredModelsAsync(string? accountId = null, CancellationToken ct = default);
 }
 
 public interface IStudioLogger

@@ -5,7 +5,7 @@
 - **Phase hiện tại**:
   - `ULT-017` — P0 Live Integration & Acceptance (`IN_PROGRESS`; live cloud acceptance đang `BLOCKED` do thiếu API keys & UAT; chưa mở `ULT-018`; giữ nguyên tiêu chí demo 36 giây cho `ULT-017`).
   - `ULT-019` — Creator Core MVP (`DONE (Technical)`: Production Template + Unified Video Creator + Production Workflow Orchestrator).
-  - `ULT-020` — MCP Gateway & AI Source Routing (**DONE** — đạt cả Technical & Live Codex CLI Acceptance: cài `codex-cli 0.177.1`, đăng nhập `ChatGPT`, cấu hình `~/.codex/config.toml` → `UltimateStudio.Mcp.exe`, `codex exec` đã gọi thật `list_templates`, `get_project_status`, `estimate_cost` trên `proj-3311b47e2` **Cậu Vàng vay tiền Mực Lì** 36s/6 cảnh/9:16).
+  - `ULT-020` — MCP Gateway & AI Source Routing (**DONE** — đạt cả Technical & Live Codex CLI Acceptance: cài `codex-cli 0.177.1`, đăng nhập `ChatGPT`, cấu hình `~/.codex/config.toml` (`default_tools_approval_mode = "auto"`) → `UltimateStudio.Mcp.exe`, `codex exec` đã gọi thật `list_templates`, `create_project`, `save_production_plan`, `estimate_cost`, `get_project_status` tạo `proj-d483139ea` **Cậu Vàng vay tiền Mực Lì (Codex)** 36s/6 cảnh/9:16).
 - **Bản phát hành mới nhất**: `D:\Ultimate Studio\release\p0-ai-integration\UltimateStudio.exe` + `UltimateStudio.Mcp.exe` (`0.2.5-p0`)
 - **Ngân sách phát sinh được duyệt**: `0 USD` (mặc định; `FREE_MODE` chặn fallback trả phí, chỉ cho phép `FREE_QUOTA`, `LOCAL`, `HANDOFF`)
 - **Kết quả thực tế đã đạt trong ULT-017**:

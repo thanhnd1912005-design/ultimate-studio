@@ -10,6 +10,7 @@ public interface INativeFilePicker
 {
     string? PickVideoFile();
     string? PickImageFile();
+    string? PickAudioFile() => null;
     string? PickExecutableFile(string title, string filter);
     string? PickSaveMp4File(string suggestedName);
     void OpenExternalHttpsUrl(string url);
@@ -50,6 +51,18 @@ public sealed class IpcDispatcher
                 "project.create" => await CreateProjectAsync(payload, ct),
                 "project.select" => await SelectProjectAsync(payload, ct),
                 "project.create_comedy_demo" => await CreateVietnameseComedyDemoAsync(ct),
+
+                // Creator Core: Production Templates & Unified Workflow Orchestrator
+                "template.save" => await SaveTemplateAsync(payload, ct),
+                "template.duplicate" => await DuplicateTemplateAsync(payload, ct),
+                "template.delete" => await DeleteTemplateAsync(payload, ct),
+                "template.create_project" => await CreateProjectFromTemplateAsync(payload, ct),
+                "creator.start" => await StartCreatorWorkflowAsync(payload, ct),
+                "creator.resume" => await ResumeCreatorWorkflowAsync(payload, ct),
+                "creator.retry_stage" => await RetryCreatorStageAsync(payload, ct),
+                "creator.cancel" => await CancelCreatorWorkflowAsync(payload, ct),
+                "creator.import_script" => await ImportCreatorScriptAsync(payload, ct),
+                "creator.pick_import_media" => await PickAndImportCreatorMediaAsync(payload, ct),
 
                 "account.save" => await SaveAccountAsync(payload, ct),
                 "account.delete" => await DeleteAccountAsync(payload, ct),
@@ -143,14 +156,18 @@ public sealed class IpcDispatcher
         var discoveredModels = await _runtime.Repository.ListDiscoveredModelsAsync(null, ct);
         var defaultCostEstimate = await _runtime.CreditManager.EstimateProjectCostAsync(
             new ProjectCostEstimateRequest(_activeProjectId, 60, 10, 2, true), ct);
+        var templates = await _runtime.Repository.ListTemplatesAsync(ct);
+        var activeWorkflowRun = await _runtime.Repository.GetLatestWorkflowRunAsync(_activeProjectId, ct);
 
         return new
         {
-            appVersion = "0.2.2-p0",
+            appVersion = "0.2.4-p0",
             activeProjectId = _activeProjectId,
             dataRoot = _runtime.DataRoot,
             catalogVersion = _runtime.ProviderRegistry.CatalogVersion,
             projects,
+            templates,
+            activeWorkflowRun,
             providers,
             models,
             accounts,
@@ -948,6 +965,180 @@ public sealed class IpcDispatcher
         return new { cancelled = string.IsNullOrWhiteSpace(path), path };
     }
 
+    private async Task<object> SaveTemplateAsync(JsonElement payload, CancellationToken ct)
+    {
+        var id = GetOptionalString(payload, "id");
+        var name = GetRequiredString(payload, "name").Trim();
+        var existing = !string.IsNullOrWhiteSpace(id) ? await _runtime.Repository.GetTemplateAsync(id, ct) : null;
+        var chars = new List<TemplateCharacterBlueprint>();
+        if (payload.TryGetProperty("characters", out var chArr) && chArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var c in chArr.EnumerateArray())
+            {
+                chars.Add(new TemplateCharacterBlueprint(
+                    Name: GetOptionalString(c, "name") ?? "Nhân vật",
+                    Role: GetOptionalString(c, "role") ?? "Chính",
+                    AppearanceDescription: GetOptionalString(c, "appearanceDescription") ?? "",
+                    OutfitDescription: GetOptionalString(c, "outfitDescription") ?? "",
+                    VoiceName: GetOptionalString(c, "voiceName") ?? "Fenrir"));
+            }
+        }
+        else if (existing is not null)
+        {
+            chars.AddRange(existing.Characters);
+        }
+
+        var methodStr = GetOptionalString(payload, "productionMethod") ?? existing?.ProductionMethod.ToString() ?? nameof(MediaProductionMethod.RealMotionPreferred);
+        var bModeStr = GetOptionalString(payload, "budgetMode") ?? existing?.BudgetMode.ToString() ?? nameof(BudgetMode.Free);
+        var rModeStr = GetOptionalString(payload, "routingMode") ?? existing?.RoutingMode.ToString() ?? nameof(RoutingMode.FreeMode);
+
+        var tpl = new ProductionTemplate(
+            Id: existing?.Id ?? $"tpl-{Guid.NewGuid():N}"[..14],
+            Name: name,
+            Description: GetOptionalString(payload, "description") ?? existing?.Description ?? "",
+            ContentStyle: GetOptionalString(payload, "contentStyle") ?? existing?.ContentStyle ?? "",
+            ScriptStructure: GetOptionalString(payload, "scriptStructure") ?? existing?.ScriptStructure ?? "",
+            Language: GetOptionalString(payload, "language") ?? existing?.Language ?? "vi",
+            AspectRatio: GetOptionalString(payload, "aspectRatio") ?? existing?.AspectRatio ?? "9:16",
+            TargetDurationSec: payload.TryGetProperty("targetDurationSec", out var td) ? td.GetInt32() : (existing?.TargetDurationSec ?? 36),
+            DefaultSceneCount: payload.TryGetProperty("defaultSceneCount", out var ds) ? ds.GetInt32() : (existing?.DefaultSceneCount ?? 6),
+            Characters: chars,
+            VisualStyle: GetOptionalString(payload, "visualStyle") ?? existing?.VisualStyle ?? "",
+            VoiceSettings: GetOptionalString(payload, "voiceSettings") ?? existing?.VoiceSettings ?? "Fenrir / Puck",
+            BurnSubtitles: payload.TryGetProperty("burnSubtitles", out var bs) ? bs.GetBoolean() : (existing?.BurnSubtitles ?? true),
+            SubtitleStyle: GetOptionalString(payload, "subtitleStyle") ?? existing?.SubtitleStyle ?? "SRT mặc định",
+            ProductionMethod: Enum.TryParse<MediaProductionMethod>(methodStr, true, out var pm) ? pm : MediaProductionMethod.RealMotionPreferred,
+            BudgetMode: Enum.TryParse<BudgetMode>(bModeStr, true, out var bm) ? bm : BudgetMode.Free,
+            RoutingMode: Enum.TryParse<RoutingMode>(rModeStr, true, out var rm) ? rm : RoutingMode.FreeMode,
+            ApprovedBudgetUsd: payload.TryGetProperty("approvedBudgetUsd", out var ab) ? ab.GetDecimal() : (existing?.ApprovedBudgetUsd ?? 0m),
+            IsBuiltIn: existing?.IsBuiltIn ?? false,
+            UpdatedAt: DateTimeOffset.UtcNow);
+
+        await _runtime.Repository.SaveTemplateAsync(tpl, ct);
+        return new { template = tpl, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> DuplicateTemplateAsync(JsonElement payload, CancellationToken ct)
+    {
+        var sourceId = GetRequiredString(payload, "sourceTemplateId");
+        var newName = GetRequiredString(payload, "newName");
+        var clone = await _runtime.WorkflowOrchestrator.DuplicateTemplateAsync(sourceId, newName, ct);
+        return new { template = clone, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> DeleteTemplateAsync(JsonElement payload, CancellationToken ct)
+    {
+        var templateId = GetRequiredString(payload, "templateId");
+        var tpl = await _runtime.Repository.GetTemplateAsync(templateId, ct);
+        if (tpl is { IsBuiltIn: true })
+        {
+            throw new InvalidOperationException("Không xóa template mặc định hệ thống; bạn có thể nhân bản hoặc chỉnh sửa bản sao.");
+        }
+        await _runtime.Repository.DeleteTemplateAsync(templateId, ct);
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> CreateProjectFromTemplateAsync(JsonElement payload, CancellationToken ct)
+    {
+        var templateId = GetRequiredString(payload, "templateId");
+        var projName = GetOptionalString(payload, "projectName") ?? "";
+        int? dur = payload.TryGetProperty("targetDurationSec", out var td) && td.ValueKind == JsonValueKind.Number ? td.GetInt32() : null;
+        var ratio = GetOptionalString(payload, "aspectRatio");
+        var proj = await _runtime.WorkflowOrchestrator.CreateProjectFromTemplateAsync(templateId, projName, dur, ratio, ct);
+        _activeProjectId = proj.Id;
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> StartCreatorWorkflowAsync(JsonElement payload, CancellationToken ct)
+    {
+        var modeStr = GetOptionalString(payload, "executionMode") ?? nameof(WorkflowExecutionMode.Review);
+        var mode = Enum.TryParse<WorkflowExecutionMode>(modeStr, true, out var parsedMode) ? parsedMode : WorkflowExecutionMode.Review;
+        var methodStr = GetOptionalString(payload, "productionMethod");
+        MediaProductionMethod? prodMethod = !string.IsNullOrWhiteSpace(methodStr) && Enum.TryParse<MediaProductionMethod>(methodStr, true, out var parsedPm) ? parsedPm : null;
+
+        List<string>? selectedChars = null;
+        if (payload.TryGetProperty("selectedCharacterNames", out var scEl) && scEl.ValueKind == JsonValueKind.Array)
+        {
+            selectedChars = scEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+        }
+
+        var req = new StartCreatorWorkflowRequest(
+            ExistingProjectId: GetOptionalString(payload, "existingProjectId"),
+            ProjectName: GetOptionalString(payload, "projectName") ?? "",
+            TemplateId: GetOptionalString(payload, "templateId"),
+            ExecutionMode: mode,
+            Idea: GetOptionalString(payload, "idea") ?? "",
+            PrewrittenScript: GetOptionalString(payload, "prewrittenScript"),
+            AspectRatio: GetOptionalString(payload, "aspectRatio") ?? "9:16",
+            TargetDurationSec: payload.TryGetProperty("targetDurationSec", out var dEl) ? dEl.GetInt32() : 36,
+            TargetSceneCount: payload.TryGetProperty("targetSceneCount", out var sEl) ? sEl.GetInt32() : 6,
+            VoiceName: GetOptionalString(payload, "voiceName") ?? "Fenrir",
+            SelectedCharacterNames: selectedChars,
+            ProductionMethod: prodMethod,
+            ReferenceLink: GetOptionalString(payload, "referenceLink"),
+            ReferenceAudioPath: GetOptionalString(payload, "referenceAudioPath"));
+
+        var run = await _runtime.WorkflowOrchestrator.StartOrRunAsync(req, ct);
+        _activeProjectId = run.ProjectId;
+        return new { run, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> ResumeCreatorWorkflowAsync(JsonElement payload, CancellationToken ct)
+    {
+        var runId = GetRequiredString(payload, "runId");
+        var approve = !payload.TryGetProperty("approveWaitingStage", out var ap) || ap.GetBoolean();
+        var run = await _runtime.WorkflowOrchestrator.ResumeRunAsync(runId, approve, ct);
+        _activeProjectId = run.ProjectId;
+        return new { run, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> RetryCreatorStageAsync(JsonElement payload, CancellationToken ct)
+    {
+        var runId = GetRequiredString(payload, "runId");
+        var stage = Enum.Parse<WorkflowStageKind>(GetRequiredString(payload, "stage"), true);
+        var run = await _runtime.WorkflowOrchestrator.RetryStageAsync(runId, stage, ct);
+        _activeProjectId = run.ProjectId;
+        return new { run, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> CancelCreatorWorkflowAsync(JsonElement payload, CancellationToken ct)
+    {
+        var runId = GetRequiredString(payload, "runId");
+        var run = await _runtime.WorkflowOrchestrator.CancelRunAsync(runId, ct);
+        return new { run, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> ImportCreatorScriptAsync(JsonElement payload, CancellationToken ct)
+    {
+        var runId = GetRequiredString(payload, "runId");
+        var text = GetRequiredString(payload, "scriptText");
+        var run = await _runtime.WorkflowOrchestrator.ImportExternalScriptAsync(runId, text, ct);
+        return new { run, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> PickAndImportCreatorMediaAsync(JsonElement payload, CancellationToken ct)
+    {
+        var runId = GetRequiredString(payload, "runId");
+        var stage = Enum.Parse<WorkflowStageKind>(GetRequiredString(payload, "targetStage"), true);
+        var targetSceneId = GetOptionalString(payload, "targetSceneId");
+
+        string? picked = stage switch
+        {
+            WorkflowStageKind.Storyboard => _picker.PickImageFile(),
+            WorkflowStageKind.Voice => _picker.PickAudioFile(),
+            WorkflowStageKind.Video => _picker.PickVideoFile(),
+            _ => throw new InvalidOperationException($"Không hỗ trợ chọn file cho {stage}.")
+        };
+
+        if (string.IsNullOrWhiteSpace(picked))
+        {
+            return new { cancelled = true };
+        }
+
+        var (run, asset) = await _runtime.WorkflowOrchestrator.ImportExternalMediaAssetAsync(runId, stage, picked, targetSceneId, ct);
+        return new { cancelled = false, run, asset, state = await GetBootstrapStateAsync(ct) };
+    }
+
     private async Task<object> ExportAssetAsync(JsonElement payload, CancellationToken ct)
     {
         var assetId = GetRequiredString(payload, "assetId");
@@ -1022,6 +1213,17 @@ public sealed class WpfNativeFilePicker : INativeFilePicker
         {
             Title = "Chọn ảnh tham chiếu đầu vào",
             Filter = "Image files (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp",
+            CheckFileExists = true
+        };
+        return dlg.ShowDialog() == true ? dlg.FileName : null;
+    }
+
+    public string? PickAudioFile()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Chọn file âm thanh / giọng đọc (WAV, MP3, M4A)",
+            Filter = "Audio files (*.wav;*.mp3;*.m4a;*.aac;*.ogg)|*.wav;*.mp3;*.m4a;*.aac;*.ogg",
             CheckFileExists = true
         };
         return dlg.ShowDialog() == true ? dlg.FileName : null;

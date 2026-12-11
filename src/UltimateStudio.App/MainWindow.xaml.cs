@@ -239,7 +239,7 @@ public partial class MainWindow : Window
                 Directory.CreateDirectory(screenshotsDir);
             }
 
-            var viewsToCapture = new[] { "video-pro", "model-center", "ai-director", "image-studio", "voice-studio", "auto-editor", "accounts" };
+            var viewsToCapture = new[] { "creator", "video-pro", "model-center", "ai-director", "image-studio", "voice-studio", "auto-editor", "accounts" };
             foreach (var view in viewsToCapture)
             {
                 await core.ExecuteScriptAsync($"document.querySelector('.nav-item[data-view=\"{view}\"]')?.click();");

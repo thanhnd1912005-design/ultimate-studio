@@ -26,6 +26,7 @@ public sealed class StudioRuntime : IDisposable
     public IGoogleDiscoveryAdapter GoogleDiscovery { get; }
     public IMediaEditorAdapter MediaEditor { get; }
     public IProductionEngine ProductionEngine { get; }
+    public IProductionWorkflowOrchestrator WorkflowOrchestrator { get; }
 
     private StudioRuntime(
         string dataRoot,
@@ -58,6 +59,13 @@ public sealed class StudioRuntime : IDisposable
             Logger,
             AssetsRoot,
             MediaEditor);
+        WorkflowOrchestrator = new ProductionWorkflowOrchestrator(
+            Repository,
+            ProductionEngine,
+            SmartRouter,
+            CreditManager,
+            MediaEditor,
+            Logger);
     }
 
     public static async Task<StudioRuntime> CreateAndInitializeAsync(
@@ -80,6 +88,7 @@ public sealed class StudioRuntime : IDisposable
             runtime.ProviderRegistry.GetProviders(),
             runtime.ProviderRegistry.GetModels(),
             ct);
+        await runtime.WorkflowOrchestrator.EnsureDefaultTemplatesAsync(ct);
 
         // Hydrate user-customized models (added/toggled/defaulted) from SQLite.
         var storedModels = await runtime.Repository.ListStoredModelsAsync(ct);

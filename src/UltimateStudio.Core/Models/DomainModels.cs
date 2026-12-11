@@ -425,3 +425,77 @@ public sealed record ProductionHandoffBundle(
     IReadOnlyList<SceneHandoffItem> Scenes,
     string FullMarkdownPackage,
     IReadOnlyList<string> Checklist);
+
+public sealed record TemplateCharacterBlueprint(
+    string Name,
+    string Role,
+    string AppearanceDescription,
+    string OutfitDescription,
+    string VoiceName);
+
+public sealed record ProductionTemplate(
+    string Id,
+    string Name,
+    string Description,
+    string ContentStyle,
+    string ScriptStructure,
+    string Language,
+    string AspectRatio,
+    int TargetDurationSec,
+    int DefaultSceneCount,
+    IReadOnlyList<TemplateCharacterBlueprint> Characters,
+    string VisualStyle,
+    string VoiceSettings,
+    bool BurnSubtitles,
+    string SubtitleStyle,
+    MediaProductionMethod ProductionMethod,
+    BudgetMode BudgetMode,
+    RoutingMode RoutingMode,
+    decimal ApprovedBudgetUsd,
+    bool IsBuiltIn,
+    DateTimeOffset UpdatedAt);
+
+public sealed record WorkflowStageState(
+    WorkflowStageKind Stage,
+    WorkflowStageStatus Status,
+    string Message,
+    string? BlockerReason,
+    string? SuggestedAction,
+    IReadOnlyList<string> OutputAssetIds,
+    DateTimeOffset UpdatedAt);
+
+public sealed record ProductionWorkflowRun(
+    string Id,
+    string ProjectId,
+    string? TemplateId,
+    WorkflowExecutionMode Mode,
+    string Idea,
+    string? ExternalScriptText,
+    string? ReferenceLink,
+    string? ReferenceAudioPath,
+    string AspectRatio,
+    int TargetDurationSec,
+    string PreferredVoice,
+    MediaProductionMethod ProductionMethod,
+    WorkflowStageKind CurrentStage,
+    bool IsPaused,
+    IReadOnlyList<WorkflowStageState> Stages,
+    string? FinalMp4AssetId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record StartCreatorWorkflowRequest(
+    string? ExistingProjectId,
+    string ProjectName,
+    string? TemplateId,
+    WorkflowExecutionMode ExecutionMode,
+    string Idea,
+    string? PrewrittenScript,
+    string AspectRatio,
+    int TargetDurationSec,
+    int TargetSceneCount,
+    string VoiceName,
+    IReadOnlyList<string>? SelectedCharacterNames = null,
+    MediaProductionMethod? ProductionMethod = null,
+    string? ReferenceLink = null,
+    string? ReferenceAudioPath = null);

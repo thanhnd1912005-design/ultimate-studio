@@ -218,6 +218,31 @@ public interface IProductionEngine
         OriginType originType = OriginType.ImportedHandoff,
         string providerId = "google_flow_handoff",
         CancellationToken ct = default);
+    Task<AssetRecord> ImportRealImageAsync(string projectId, string sourceFilePath, string note = "", CancellationToken ct = default);
+    Task<AssetRecord> ImportRealAudioAsync(string projectId, string sourceFilePath, string note = "", CancellationToken ct = default);
+}
+
+public interface IProductionWorkflowOrchestrator
+{
+    Task EnsureDefaultTemplatesAsync(CancellationToken ct = default);
+    Task<ProductionTemplate> DuplicateTemplateAsync(string sourceTemplateId, string newName, CancellationToken ct = default);
+    Task<Project> CreateProjectFromTemplateAsync(
+        string templateId,
+        string projectName,
+        int? customDurationSec = null,
+        string? customAspectRatio = null,
+        CancellationToken ct = default);
+    Task<ProductionWorkflowRun> StartOrRunAsync(StartCreatorWorkflowRequest request, CancellationToken ct = default);
+    Task<ProductionWorkflowRun> ResumeRunAsync(string runId, bool approveWaitingStage = true, CancellationToken ct = default);
+    Task<ProductionWorkflowRun> RetryStageAsync(string runId, WorkflowStageKind stage, CancellationToken ct = default);
+    Task<ProductionWorkflowRun> CancelRunAsync(string runId, CancellationToken ct = default);
+    Task<ProductionWorkflowRun> ImportExternalScriptAsync(string runId, string rawScriptOrJson, CancellationToken ct = default);
+    Task<(ProductionWorkflowRun Run, AssetRecord Asset)> ImportExternalMediaAssetAsync(
+        string runId,
+        WorkflowStageKind targetStage,
+        string filePath,
+        string? targetSceneId = null,
+        CancellationToken ct = default);
 }
 
 public interface IStudioRepository
@@ -267,6 +292,15 @@ public interface IStudioRepository
     Task SaveCheckpointAsync(CheckpointRecord checkpoint, CancellationToken ct = default);
     Task SaveDiscoveredModelsAsync(string accountId, IReadOnlyList<DiscoveredModelRecord> models, CancellationToken ct = default);
     Task<IReadOnlyList<DiscoveredModelRecord>> ListDiscoveredModelsAsync(string? accountId = null, CancellationToken ct = default);
+
+    Task<IReadOnlyList<ProductionTemplate>> ListTemplatesAsync(CancellationToken ct = default);
+    Task<ProductionTemplate?> GetTemplateAsync(string templateId, CancellationToken ct = default);
+    Task SaveTemplateAsync(ProductionTemplate template, CancellationToken ct = default);
+    Task DeleteTemplateAsync(string templateId, CancellationToken ct = default);
+
+    Task<ProductionWorkflowRun?> GetLatestWorkflowRunAsync(string projectId, CancellationToken ct = default);
+    Task<ProductionWorkflowRun?> GetWorkflowRunAsync(string runId, CancellationToken ct = default);
+    Task SaveWorkflowRunAsync(ProductionWorkflowRun run, CancellationToken ct = default);
 }
 
 public interface IStudioLogger

@@ -91,6 +91,17 @@ public sealed class SqliteStudioRepository : IStudioRepository
             }
 
             await ApplyMigrationV4Async(conn, ct);
+            currentVersion = 4;
+        }
+
+        if (currentVersion < 5)
+        {
+            if (File.Exists(_dbPath))
+            {
+                File.Copy(_dbPath, $"{_dbPath}.bak.v{currentVersion}", overwrite: true);
+            }
+
+            await ApplyMigrationV5Async(conn, ct);
         }
     }
 
@@ -393,6 +404,39 @@ public sealed class SqliteStudioRepository : IStudioRepository
 
             INSERT INTO schema_migrations (version, name, applied_at)
             VALUES (4, 'google_ecosystem_discovery_and_router_v4', $now);
+            """;
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
+    private static async Task ApplyMigrationV5Async(SqliteConnection conn, CancellationToken ct)
+    {
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS production_templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                is_built_in INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS production_workflow_runs (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                current_stage TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            INSERT INTO schema_migrations (version, name, applied_at)
+            VALUES (5, 'creator_core_templates_and_workflow_orchestrator_v5', $now);
             """;
         cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
         await cmd.ExecuteNonQueryAsync(ct);
@@ -1463,4 +1507,106 @@ public sealed class SqliteStudioRepository : IStudioRepository
         MimeType: r.GetString(8),
         MetadataJson: r.GetString(9),
         CreatedAt: DateTimeOffset.Parse(r.GetString(10), CultureInfo.InvariantCulture));
+
+    public async Task<IReadOnlyList<ProductionTemplate>> ListTemplatesAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT payload_json FROM production_templates ORDER BY is_built_in DESC, updated_at DESC;";
+        var list = new List<ProductionTemplate>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            var item = JsonSerializer.Deserialize<ProductionTemplate>(r.GetString(0));
+            if (item is not null)
+            {
+                list.Add(item);
+            }
+        }
+
+        return list;
+    }
+
+    public async Task<ProductionTemplate?> GetTemplateAsync(string templateId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT payload_json FROM production_templates WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", templateId);
+        var json = await cmd.ExecuteScalarAsync(ct) as string;
+        return string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<ProductionTemplate>(json);
+    }
+
+    public async Task SaveTemplateAsync(ProductionTemplate template, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO production_templates (id, name, is_built_in, payload_json, updated_at)
+            VALUES ($id, $name, $bi, $pj, $ua)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                is_built_in = excluded.is_built_in,
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$id", template.Id);
+        cmd.Parameters.AddWithValue("$name", template.Name);
+        cmd.Parameters.AddWithValue("$bi", template.IsBuiltIn ? 1 : 0);
+        cmd.Parameters.AddWithValue("$pj", JsonSerializer.Serialize(template));
+        cmd.Parameters.AddWithValue("$ua", template.UpdatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task DeleteTemplateAsync(string templateId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM production_templates WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", templateId);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<ProductionWorkflowRun?> GetLatestWorkflowRunAsync(string projectId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT payload_json FROM production_workflow_runs WHERE project_id = $pid ORDER BY updated_at DESC LIMIT 1;";
+        cmd.Parameters.AddWithValue("$pid", projectId);
+        var json = await cmd.ExecuteScalarAsync(ct) as string;
+        return string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<ProductionWorkflowRun>(json);
+    }
+
+    public async Task<ProductionWorkflowRun?> GetWorkflowRunAsync(string runId, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT payload_json FROM production_workflow_runs WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", runId);
+        var json = await cmd.ExecuteScalarAsync(ct) as string;
+        return string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<ProductionWorkflowRun>(json);
+    }
+
+    public async Task SaveWorkflowRunAsync(ProductionWorkflowRun run, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO production_workflow_runs (id, project_id, mode, current_stage, payload_json, created_at, updated_at)
+            VALUES ($id, $pid, $mode, $cs, $pj, $ca, $ua)
+            ON CONFLICT(id) DO UPDATE SET
+                mode = excluded.mode,
+                current_stage = excluded.current_stage,
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$id", run.Id);
+        cmd.Parameters.AddWithValue("$pid", run.ProjectId);
+        cmd.Parameters.AddWithValue("$mode", run.Mode.ToString());
+        cmd.Parameters.AddWithValue("$cs", run.CurrentStage.ToString());
+        cmd.Parameters.AddWithValue("$pj", JsonSerializer.Serialize(run));
+        cmd.Parameters.AddWithValue("$ca", run.CreatedAt.ToString("O"));
+        cmd.Parameters.AddWithValue("$ua", run.UpdatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
 }

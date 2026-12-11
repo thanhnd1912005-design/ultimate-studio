@@ -19,6 +19,7 @@
 
       <nav class="nav-list">
         <button class="nav-item" data-view="overview">Tổng quan</button>
+        <button class="nav-item" data-view="creator">Sản xuất Video (Creator)</button>
         <button class="nav-item" data-view="projects">Dự án</button>
         <button class="nav-item" data-view="model-center">AI Model Center</button>
         <button class="nav-item" data-view="ai-director">AI Director</button>
@@ -47,6 +48,144 @@
           <span id="status-toast" class="toast hidden"></span>
         </div>
       </header>
+
+      <!-- VIEW: CREATOR (UNIFIED VIDEO CREATOR & TEMPLATES) -->
+      <section id="view-creator" class="view">
+        <div class="split-grid">
+          <div class="panel">
+            <h2>Unified Video Creator &amp; Production Templates</h2>
+            <p class="meta-line">Tạo video theo Template &amp; Workflow 8 bước. Chạy được cả khi chưa có cloud API key bằng cách nhập kịch bản (ChatGPT/Codex), WAV hoặc clip MP4 thật.</p>
+
+            <label class="field-label" for="uc-template-select">1. Chọn Production Template</label>
+            <select id="uc-template-select" class="input"></select>
+            <div id="uc-template-desc" class="meta-line"></div>
+            <div class="row-3 mt-sm">
+              <button id="btn-uc-create-proj-tpl" type="button" class="btn btn-secondary btn-sm">Tạo dự án từ mẫu</button>
+              <button id="btn-uc-dup-tpl" type="button" class="btn btn-secondary btn-sm">Nhân bản mẫu</button>
+              <button id="btn-uc-del-tpl" type="button" class="btn btn-danger btn-sm">Xóa mẫu sao</button>
+            </div>
+
+            <details class="card mt-sm">
+              <summary style="cursor:pointer; font-weight:600;">Tùy chỉnh / Lưu cấu hình Template</summary>
+              <label class="field-label" for="uc-tpl-name">Tên mẫu</label>
+              <input id="uc-tpl-name" class="input" />
+              <label class="field-label" for="uc-tpl-style">Phong cách nội dung</label>
+              <input id="uc-tpl-style" class="input" />
+              <label class="field-label" for="uc-tpl-structure">Cấu trúc kịch bản</label>
+              <input id="uc-tpl-structure" class="input" />
+              <label class="field-label" for="uc-tpl-visual">Phong cách hình ảnh</label>
+              <input id="uc-tpl-visual" class="input" />
+              <div class="row-2">
+                <div>
+                  <label class="field-label" for="uc-tpl-voice">Thiết lập giọng nói</label>
+                  <input id="uc-tpl-voice" class="input" />
+                </div>
+                <div>
+                  <label class="field-label" for="uc-tpl-subtitle">Thiết lập phụ đề</label>
+                  <input id="uc-tpl-subtitle" class="input" />
+                </div>
+              </div>
+              <button id="btn-uc-save-tpl" type="button" class="btn btn-secondary btn-sm full-width">Lưu Template vào SQLite</button>
+            </details>
+
+            <h3 class="mt-lg">2. Đầu vào sản xuất video</h3>
+            <label class="field-label" for="uc-project-name">Tên dự án (để trống nếu dùng dự án hiện tại hoặc tự đặt)</label>
+            <input id="uc-project-name" class="input" placeholder="Ví dụ: Tập 1 Hài Chó Quê" />
+
+            <label class="field-label" for="uc-idea">Ý tưởng video</label>
+            <textarea id="uc-idea" class="input textarea" rows="2" placeholder="Nhập 1 câu ý tưởng..."></textarea>
+
+            <label class="field-label" for="uc-prewritten-script">Kịch bản có sẵn (tùy chọn — dán từ ChatGPT/Codex để chạy không cần Gemini Key)</label>
+            <textarea id="uc-prewritten-script" class="input textarea" rows="4" placeholder="Mỗi dòng 1 cảnh (ví dụ: 'Cậu Vàng ngồi bàn trà | Sáng nay trời se lạnh | Cậu Vàng') hoặc JSON scenes..."></textarea>
+
+            <div class="row-3">
+              <div>
+                <label class="field-label" for="uc-duration">Thời lượng (s, không giới hạn 30s)</label>
+                <input id="uc-duration" type="number" min="5" max="600" value="36" class="input" />
+              </div>
+              <div>
+                <label class="field-label" for="uc-ratio">Tỷ lệ khung hình</label>
+                <select id="uc-ratio" class="input">
+                  <option value="9:16">9:16 (Dọc)</option>
+                  <option value="16:9">16:9 (Ngang)</option>
+                  <option value="1:1">1:1 (Vuông)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="uc-scenes-count">Số cảnh</label>
+                <input id="uc-scenes-count" type="number" min="1" max="30" value="6" class="input" />
+              </div>
+            </div>
+
+            <div class="row-2">
+              <div>
+                <label class="field-label" for="uc-voice">Giọng nói ưu tiên</label>
+                <select id="uc-voice" class="input">
+                  <option value="Fenrir">Fenrir (Nam trầm)</option>
+                  <option value="Puck">Puck (Nam nhanh nhẹn)</option>
+                  <option value="Aoede">Aoede (Nữ truyền cảm)</option>
+                  <option value="Kore">Kore (Nữ rõ ràng)</option>
+                  <option value="Zephyr">Zephyr (Trung tính)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="uc-exec-mode">Chế độ Workflow</label>
+                <select id="uc-exec-mode" class="input">
+                  <option value="Review">Review Mode (Duyệt từng bước)</option>
+                  <option value="Auto">Auto Mode (Chạy liên hoàn)</option>
+                </select>
+              </div>
+            </div>
+
+            <label class="field-label" for="uc-prod-method">Phương thức sản xuất Media</label>
+            <select id="uc-prod-method" class="input">
+              <option value="RealMotionPreferred">Ưu tiên chuyển động thật (Video API / Flow Handoff / Clip nhập)</option>
+              <option value="HybridGraphicsAllowed">Cho phép ảnh minh họa &amp; đồ họa local (Giải thích kiến thức)</option>
+              <option value="MotionClipRequired">Bắt buộc clip chuyển động thật</option>
+            </select>
+
+            <label class="field-label">Nhân vật trong mẫu / dự án</label>
+            <div id="uc-characters-box" class="list-stack"></div>
+
+            <div class="row-2">
+              <div>
+                <label class="field-label" for="uc-ref-link">Link video tham chiếu (điểm mở rộng tương lai)</label>
+                <input id="uc-ref-link" class="input" placeholder="Chưa tự động tải link ngoài ở P0" />
+              </div>
+              <div>
+                <label class="field-label" for="uc-ref-audio">Đường dẫn file ghi âm (nếu có)</label>
+                <input id="uc-ref-audio" class="input" placeholder="Hoặc Import WAV ở cột phải" />
+              </div>
+            </div>
+
+            <div id="uc-ai-status-summary" class="alert-warn mt-sm"></div>
+            <button id="btn-creator-start" type="button" class="btn btn-primary mt-md full-width">Bắt đầu sản xuất</button>
+          </div>
+
+          <div class="panel">
+            <div class="row-between">
+              <h2>Production Workflow Orchestrator (8 bước)</h2>
+              <div class="row-gap">
+                <button id="btn-creator-resume" type="button" class="btn btn-primary btn-sm" disabled>Duyệt &amp; Tiếp tục (Resume)</button>
+                <button id="btn-creator-cancel" type="button" class="btn btn-danger btn-sm" disabled>Hủy</button>
+              </div>
+            </div>
+            <div id="uc-run-meta" class="meta-line">Chưa có tiến trình sản xuất cho dự án này.</div>
+            <div id="uc-workflow-stages" class="list-stack mt-sm"></div>
+
+            <div class="card mt-md">
+              <div class="row-between">
+                <strong>Thành phẩm MP4 cuối cùng</strong>
+                <button id="btn-uc-export-final" type="button" class="btn btn-secondary btn-sm" disabled>Lưu / Xuất MP4...</button>
+              </div>
+              <div class="video-stage mt-sm">
+                <video id="creator-final-player" controls class="hidden"></video>
+                <div id="creator-final-empty" class="empty-stage">Chưa xuất MP4 thành phẩm từ Creator Orchestrator.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- VIEW: AI MODEL CENTER -->
       <section id="view-model-center" class="view">

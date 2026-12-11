@@ -151,3 +151,41 @@ public enum EstimateConfidence
     Estimated,
     Unknown
 }
+
+public enum WorkflowStageKind
+{
+    Input,
+    Script,
+    Characters,
+    Storyboard,
+    Voice,
+    Video,
+    AutoEditor,
+    Export
+}
+
+public enum WorkflowStageStatus
+{
+    NotStarted,
+    Ready,
+    Running,
+    WaitingApproval,
+    WaitingInput,
+    Completed,
+    Blocked,
+    Failed,
+    Cancelled
+}
+
+public enum WorkflowExecutionMode
+{
+    Auto,
+    Review
+}
+
+public enum MediaProductionMethod
+{
+    RealMotionPreferred,
+    HybridGraphicsAllowed,
+    MotionClipRequired
+}

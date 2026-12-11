@@ -8,7 +8,7 @@
   let currentHandoffBundle = null;
   let activeViewId = 'video-pro';
   const MAX_LIST_ITEMS = 40;
-  const dirtyViews = new Set(['overview', 'projects', 'model-center', 'ai-director', 'image-studio', 'video-pro', 'voice-studio', 'auto-editor', 'accounts', 'settings']);
+  const dirtyViews = new Set(['creator', 'overview', 'projects', 'model-center', 'ai-director', 'image-studio', 'video-pro', 'voice-studio', 'auto-editor', 'accounts', 'settings']);
 
   function sendIpc(action, payload = {}) {
     return new Promise((resolve, reject) => {
@@ -56,6 +56,7 @@
   }
 
   function releaseInactiveMedia(exceptViewId) {
+    if (exceptViewId !== 'creator') unloadMediaElement(document.getElementById('creator-final-player'));
     if (exceptViewId !== 'video-pro') unloadMediaElement(document.getElementById('preview-player'));
     if (exceptViewId !== 'auto-editor') unloadMediaElement(document.getElementById('editor-preview-player'));
     if (exceptViewId !== 'voice-studio') unloadMediaElement(document.getElementById('audio-preview-player'));
@@ -68,6 +69,9 @@
     dirtyViews.delete(viewId);
 
     switch (viewId) {
+      case 'creator':
+        renderCreatorView();
+        break;
       case 'overview':
       case 'projects':
       case 'settings':
@@ -108,6 +112,7 @@
       v.classList.toggle('active', v.id === `view-${viewId}`);
     });
     const titles = {
+      'creator': 'Sản xuất Video (Creator & Template)',
       'overview': 'Tổng quan Ultimate Studio',
       'projects': 'Quản lý dự án',
       'model-center': 'AI Model Center — Quản lý Model & Routing',
@@ -775,6 +780,126 @@
     topSel.value = state.activeProjectId;
   }
 
+  function populateTemplateFormFromSelection() {
+    const tpls = state?.templates || [];
+    const selId = document.getElementById('uc-template-select')?.value;
+    const t = tpls.find((x) => x.id === selId) || tpls[0];
+    if (!t) return;
+    document.getElementById('uc-template-desc').textContent =
+      `${t.description} | Cấu trúc: ${t.scriptStructure} | Routing: ${t.routingMode} (${t.budgetMode}, $${Number(t.approvedBudgetUsd || 0).toFixed(2)})`;
+    document.getElementById('uc-tpl-name').value = t.name;
+    document.getElementById('uc-tpl-style').value = t.contentStyle;
+    document.getElementById('uc-tpl-structure').value = t.scriptStructure;
+    document.getElementById('uc-tpl-visual').value = t.visualStyle;
+    document.getElementById('uc-tpl-voice').value = t.voiceSettings;
+    document.getElementById('uc-tpl-subtitle').value = t.subtitleStyle;
+    document.getElementById('uc-duration').value = t.targetDurationSec;
+    document.getElementById('uc-ratio').value = t.aspectRatio;
+    document.getElementById('uc-scenes-count').value = t.defaultSceneCount;
+    document.getElementById('uc-prod-method').value = t.productionMethod;
+
+    const charsBox = document.getElementById('uc-characters-box');
+    const chars = (t.characters && t.characters.length) ? t.characters : (state.characters || []);
+    charsBox.innerHTML = chars.length
+      ? chars.map((c) => `
+          <label class="checkbox-row list-item">
+            <input type="checkbox" class="uc-char-check" value="${escapeHtml(c.name)}" checked />
+            <span><strong>${escapeHtml(c.name)}</strong> (${escapeHtml(c.voiceName || 'Fenrir')}) — ${escapeHtml(c.role || '')}</span>
+          </label>
+        `).join('')
+      : '<div class="meta-line">Mẫu này không dùng nhân vật cố định.</div>';
+  }
+
+  function workflowStatusClass(status) {
+    if (status === 'Completed') return 'badge-ok';
+    if (status === 'Failed' || status === 'Blocked' || status === 'Cancelled') return 'badge-err';
+    return 'badge-warn';
+  }
+
+  function renderCreatorView() {
+    const tpls = state.templates || [];
+    const sel = document.getElementById('uc-template-select');
+    const prev = sel.value;
+    sel.innerHTML = tpls.map((t) => `<option value="${t.id}">${escapeHtml(t.name)} (${t.aspectRatio}, ${t.targetDurationSec}s)</option>`).join('');
+    if (prev && tpls.some((t) => t.id === prev)) sel.value = prev;
+    if (!sel.dataset.syncedOnce && tpls.length) {
+      sel.dataset.syncedOnce = '1';
+      populateTemplateFormFromSelection();
+    }
+
+    const readyAccs = (state.accounts || []).filter((a) => a.status === 'Ready');
+    const ffOk = state.ffmpeg?.available;
+    const costNote = state.costEstimate?.options?.[0]?.unitBreakdown || 'Free Quota + Local';
+    document.getElementById('uc-ai-status-summary').innerHTML =
+      `<strong>Nguồn khả dụng hiện tại:</strong> Tài khoản Ready: ${readyAccs.length} | FFmpeg Local: ${ffOk ? 'Sẵn sàng' : 'Chưa có'} | Ngân sách: $${Number(state.budget?.availableUsd || 0).toFixed(2)} (${state.budget?.mode})<br/>` +
+      `<strong>Ước tính Free Assisted:</strong> ${escapeHtml(costNote)}. Nếu thiếu API key, bạn vẫn có thể dán kịch bản, WAV hoặc Import MP4 trực tiếp ở cột bên phải.`;
+
+    const run = state.activeWorkflowRun;
+    const resumeBtn = document.getElementById('btn-creator-resume');
+    const cancelBtn = document.getElementById('btn-creator-cancel');
+    const exportBtn = document.getElementById('btn-uc-export-final');
+    const stagesEl = document.getElementById('uc-workflow-stages');
+    const finalPlayer = document.getElementById('creator-final-player');
+    const finalEmpty = document.getElementById('creator-final-empty');
+
+    if (!run) {
+      document.getElementById('uc-run-meta').textContent = 'Chưa có tiến trình Creator cho dự án này. Hãy bấm Bắt đầu sản xuất.';
+      stagesEl.innerHTML = '<div class="meta-line">8 công đoạn: Input → Script → Characters → Storyboard → Voice → Video → AutoEditor → Export.</div>';
+      resumeBtn.disabled = true;
+      cancelBtn.disabled = true;
+      exportBtn.disabled = true;
+      unloadMediaElement(finalPlayer);
+      finalPlayer.classList.add('hidden');
+      finalEmpty.classList.remove('hidden');
+      return;
+    }
+
+    document.getElementById('uc-run-meta').textContent =
+      `Run: ${run.id} • Mode: ${run.mode} • Tỉ lệ: ${run.aspectRatio} • Thời lượng: ${run.targetDurationSec}s • Stage hiện tại: ${run.currentStage}${run.isPaused ? ' (Đang tạm dừng)' : ''}`;
+    resumeBtn.disabled = !run.isPaused;
+    cancelBtn.disabled = run.stages.every((s) => s.status === 'Completed' || s.status === 'Cancelled');
+
+    stagesEl.innerHTML = (run.stages || []).map((st) => {
+      const importBtn = st.stage === 'Script'
+        ? `<button class="btn btn-secondary btn-sm btn-wf-import-script" data-run-id="${run.id}">Nhập kịch bản ngoài</button>`
+        : (st.stage === 'Storyboard' || st.stage === 'Voice' || st.stage === 'Video')
+          ? `<button class="btn btn-secondary btn-sm btn-wf-import-media" data-run-id="${run.id}" data-stage="${st.stage}">Import file (${st.stage})</button>`
+          : '';
+      return `
+        <div class="list-item">
+          <div class="row-between">
+            <strong>${st.stage}</strong>
+            <span class="badge ${workflowStatusClass(st.status)}">${st.status}</span>
+          </div>
+          <div class="meta-line">${escapeHtml(st.message)}</div>
+          ${st.blockerReason ? `<div class="meta-line">Nguyên nhân: ${escapeHtml(st.blockerReason)}</div>` : ''}
+          ${st.suggestedAction ? `<div class="meta-line">Gợi ý: ${escapeHtml(st.suggestedAction)}</div>` : ''}
+          <div class="row-gap mt-sm">
+            ${(st.status === 'Failed' || st.status === 'Blocked' || st.status === 'WaitingInput') ? `<button class="btn btn-secondary btn-sm btn-wf-retry" data-run-id="${run.id}" data-stage="${st.stage}">Thử lại</button>` : ''}
+            ${importBtn}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    if (run.finalMp4AssetId) {
+      const finalAsset = (state.assets || []).find((a) => a.id === run.finalMp4AssetId);
+      if (finalAsset) {
+        finalPlayer.src = `https://assets.ultimate.local/${finalAsset.relativePath}`;
+        finalPlayer.classList.remove('hidden');
+        finalEmpty.classList.add('hidden');
+        exportBtn.disabled = false;
+        exportBtn.dataset.assetId = finalAsset.id;
+        return;
+      }
+    }
+
+    unloadMediaElement(finalPlayer);
+    finalPlayer.classList.add('hidden');
+    finalEmpty.classList.remove('hidden');
+    exportBtn.disabled = true;
+  }
+
   function applyState(nextState) {
     state = nextState;
     window.__studioState = state;
@@ -787,7 +912,7 @@
     if (vidProvs.some((p) => p.id === prevProv)) provSel.value = prevProv;
 
     updateGlobalChromes();
-    ['overview', 'projects', 'model-center', 'ai-director', 'image-studio', 'video-pro', 'voice-studio', 'auto-editor', 'accounts', 'settings']
+    ['creator', 'overview', 'projects', 'model-center', 'ai-director', 'image-studio', 'video-pro', 'voice-studio', 'auto-editor', 'accounts', 'settings']
       .forEach((v) => dirtyViews.add(v));
     renderViewIfNeeded(activeViewId, true);
   }
@@ -1424,6 +1549,147 @@
     if (!item || !item.dataset.projId) return;
     applyState(await sendIpc('project.select', { projectId: item.dataset.projId }));
     setActiveView('video-pro');
+  });
+
+  // Creator & Templates events
+  document.getElementById('uc-template-select')?.addEventListener('change', populateTemplateFormFromSelection);
+
+  document.getElementById('btn-uc-create-proj-tpl')?.addEventListener('click', async () => {
+    try {
+      const next = await sendIpc('template.create_project', {
+        templateId: document.getElementById('uc-template-select').value,
+        projectName: document.getElementById('uc-project-name').value,
+        targetDurationSec: Number(document.getElementById('uc-duration').value || 36),
+        aspectRatio: document.getElementById('uc-ratio').value
+      });
+      applyState(next);
+      showToast('Đã tạo dự án mới từ Template.');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-uc-dup-tpl')?.addEventListener('click', async () => {
+    try {
+      const srcId = document.getElementById('uc-template-select').value;
+      const baseName = document.getElementById('uc-tpl-name').value || 'Mẫu mới';
+      const res = await sendIpc('template.duplicate', { sourceTemplateId: srcId, newName: `${baseName} (Bản sao)` });
+      applyState(res.state);
+      document.getElementById('uc-template-select').value = res.template.id;
+      populateTemplateFormFromSelection();
+      showToast(`Đã nhân bản template '${res.template.name}'.`);
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-uc-del-tpl')?.addEventListener('click', async () => {
+    try {
+      const next = await sendIpc('template.delete', { templateId: document.getElementById('uc-template-select').value });
+      applyState(next);
+      populateTemplateFormFromSelection();
+      showToast('Đã xóa template bản sao.');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-uc-save-tpl')?.addEventListener('click', async () => {
+    try {
+      const res = await sendIpc('template.save', {
+        id: document.getElementById('uc-template-select').value,
+        name: document.getElementById('uc-tpl-name').value,
+        contentStyle: document.getElementById('uc-tpl-style').value,
+        scriptStructure: document.getElementById('uc-tpl-structure').value,
+        visualStyle: document.getElementById('uc-tpl-visual').value,
+        voiceSettings: document.getElementById('uc-tpl-voice').value,
+        subtitleStyle: document.getElementById('uc-tpl-subtitle').value,
+        aspectRatio: document.getElementById('uc-ratio').value,
+        targetDurationSec: Number(document.getElementById('uc-duration').value || 36),
+        defaultSceneCount: Number(document.getElementById('uc-scenes-count').value || 6),
+        productionMethod: document.getElementById('uc-prod-method').value
+      });
+      applyState(res.state);
+      showToast(`Đã lưu template '${res.template.name}'.`);
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-creator-start')?.addEventListener('click', async () => {
+    try {
+      const selectedChars = Array.from(document.querySelectorAll('.uc-char-check:checked')).map((x) => x.value);
+      showToast('Đang khởi chạy Production Workflow...');
+      const res = await sendIpc('creator.start', {
+        existingProjectId: document.getElementById('uc-project-name').value ? null : state.activeProjectId,
+        projectName: document.getElementById('uc-project-name').value,
+        templateId: document.getElementById('uc-template-select').value,
+        executionMode: document.getElementById('uc-exec-mode').value,
+        idea: document.getElementById('uc-idea').value,
+        prewrittenScript: document.getElementById('uc-prewritten-script').value,
+        aspectRatio: document.getElementById('uc-ratio').value,
+        targetDurationSec: Number(document.getElementById('uc-duration').value || 36),
+        targetSceneCount: Number(document.getElementById('uc-scenes-count').value || 6),
+        voiceName: document.getElementById('uc-voice').value,
+        selectedCharacterNames: selectedChars,
+        productionMethod: document.getElementById('uc-prod-method').value,
+        referenceLink: document.getElementById('uc-ref-link').value,
+        referenceAudioPath: document.getElementById('uc-ref-audio').value
+      });
+      applyState(res.state);
+      showToast(`Workflow ${res.run.id}: ${res.run.currentStage}`);
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-creator-resume')?.addEventListener('click', async () => {
+    try {
+      const run = state.activeWorkflowRun;
+      if (!run) return;
+      const res = await sendIpc('creator.resume', { runId: run.id, approveWaitingStage: true });
+      applyState(res.state);
+      showToast(`Đã tiếp tục workflow (${res.run.currentStage}).`);
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-creator-cancel')?.addEventListener('click', async () => {
+    try {
+      const run = state.activeWorkflowRun;
+      if (!run) return;
+      const res = await sendIpc('creator.cancel', { runId: run.id });
+      applyState(res.state);
+      showToast('Đã hủy workflow hiện tại.');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('uc-workflow-stages')?.addEventListener('click', async (e) => {
+    const retryBtn = e.target.closest('.btn-wf-retry');
+    if (retryBtn) {
+      try {
+        const res = await sendIpc('creator.retry_stage', { runId: retryBtn.dataset.runId, stage: retryBtn.dataset.stage });
+        applyState(res.state);
+        showToast(`Đã thử lại ${retryBtn.dataset.stage}.`);
+      } catch (err) { showToast(err.message); }
+      return;
+    }
+    const impScriptBtn = e.target.closest('.btn-wf-import-script');
+    if (impScriptBtn) {
+      try {
+        const text = document.getElementById('uc-prewritten-script').value;
+        const res = await sendIpc('creator.import_script', { runId: impScriptBtn.dataset.runId, scriptText: text });
+        applyState(res.state);
+        showToast('Đã nạp kịch bản thay thế vào workflow.');
+      } catch (err) { showToast(err.message); }
+      return;
+    }
+    const impMediaBtn = e.target.closest('.btn-wf-import-media');
+    if (impMediaBtn) {
+      try {
+        const res = await sendIpc('creator.pick_import_media', { runId: impMediaBtn.dataset.runId, targetStage: impMediaBtn.dataset.stage });
+        if (!res.cancelled) {
+          applyState(res.state);
+          showToast(`Đã import tài nguyên cho ${impMediaBtn.dataset.stage}.`);
+        }
+      } catch (err) { showToast(err.message); }
+    }
+  });
+
+  document.getElementById('btn-uc-export-final')?.addEventListener('click', async (e) => {
+    const assetId = e.target.dataset.assetId;
+    if (!assetId) return;
+    const res = await sendIpc('asset.export', { assetId });
+    if (!res.cancelled) showToast(`Đã xuất MP4 tới: ${res.exportedPath}`);
   });
 
   sendIpc('bootstrap.state').then(applyState).catch((err) => showToast(err.message));

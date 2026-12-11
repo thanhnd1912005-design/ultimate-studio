@@ -499,6 +499,86 @@ public sealed class ProductionEngine : IProductionEngine
         return destinationPath;
     }
 
+    public Task<AssetRecord> ImportRealImageAsync(
+        string projectId,
+        string sourceFilePath,
+        string note = "",
+        CancellationToken ct = default)
+        => ImportExternalBinaryAssetAsync(
+            projectId,
+            sourceFilePath,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp" },
+            ext => ext.Equals(".png", StringComparison.OrdinalIgnoreCase) ? "image/png"
+                 : ext.Equals(".webp", StringComparison.OrdinalIgnoreCase) ? "image/webp" : "image/jpeg",
+            note,
+            ct);
+
+    public Task<AssetRecord> ImportRealAudioAsync(
+        string projectId,
+        string sourceFilePath,
+        string note = "",
+        CancellationToken ct = default)
+        => ImportExternalBinaryAssetAsync(
+            projectId,
+            sourceFilePath,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".wav", ".mp3", ".m4a", ".aac", ".ogg" },
+            ext => ext.Equals(".wav", StringComparison.OrdinalIgnoreCase) ? "audio/wav"
+                 : ext.Equals(".mp3", StringComparison.OrdinalIgnoreCase) ? "audio/mpeg" : "audio/mp4",
+            note,
+            ct);
+
+    private async Task<AssetRecord> ImportExternalBinaryAssetAsync(
+        string projectId,
+        string sourceFilePath,
+        HashSet<string> allowedExts,
+        Func<string, string> mimeResolver,
+        string note,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
+        {
+            throw new FileNotFoundException("File tài nguyên nguồn không tồn tại.", sourceFilePath);
+        }
+
+        var ext = Path.GetExtension(sourceFilePath);
+        if (!allowedExts.Contains(ext))
+        {
+            throw new InvalidOperationException($"Định dạng '{ext}' không được hỗ trợ.");
+        }
+
+        var info = new FileInfo(sourceFilePath);
+        if (info.Length <= 0)
+        {
+            throw new InvalidOperationException("File nguồn rỗng (0 bytes).");
+        }
+
+        var projectAssetDir = Path.Combine(_assetsRoot, projectId);
+        Directory.CreateDirectory(projectAssetDir);
+
+        var assetId = $"ast-{Guid.NewGuid():N}"[..16];
+        var fileName = $"{assetId}{ext.ToLowerInvariant()}";
+        var targetPath = Path.Combine(projectAssetDir, fileName);
+        File.Copy(sourceFilePath, targetPath, overwrite: true);
+
+        var sha256 = await ComputeFileSha256Async(targetPath, ct);
+        var asset = new AssetRecord(
+            Id: assetId,
+            ProjectId: projectId,
+            JobId: null,
+            OriginType: OriginType.ImportedLocal,
+            RelativePath: $"{projectId}/{fileName}",
+            FullPath: targetPath,
+            Sha256: sha256,
+            SizeBytes: info.Length,
+            MimeType: mimeResolver(ext),
+            MetadataJson: JsonSerializer.Serialize(new { sourceFileName = Path.GetFileName(sourceFilePath), note }),
+            CreatedAt: DateTimeOffset.UtcNow);
+
+        await _repo.SaveAssetAsync(asset, ct);
+        _logger.Info($"Đã nhập tài nguyên cục bộ {fileName} ({info.Length} bytes) vào project {projectId}.");
+        return asset;
+    }
+
     public async Task<ScriptGenerationResult> RunScriptStageAsync(ScriptGenerationRequest request, CancellationToken ct = default)
     {
         var model = _registry.FindModel(request.ProviderId, request.ModelId)

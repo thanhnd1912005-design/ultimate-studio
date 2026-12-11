@@ -1,9 +1,11 @@
 # Trạng thái dự án
 
-- **Ngày cập nhật**: 2026-12-10
+- **Ngày cập nhật**: 2026-12-11
 - **Workspace**: `D:\Ultimate Studio` (Git độc lập, không liên hệ project cũ)
-- **Phase hiện tại**: `ULT-017` — P0 Live Integration & Google AI Ecosystem (`IN_PROGRESS`; **chưa đủ điều kiện đóng sang DONE**, chưa mở `ULT-018`)
-- **Bản phát hành mới nhất**: `D:\Ultimate Studio\release\p0-ai-integration\UltimateStudio.exe` (`0.2.3-p0`)
+- **Phase hiện tại**:
+  - `ULT-017` — P0 Live Integration & Acceptance (`IN_PROGRESS`; live cloud acceptance đang `BLOCKED` do thiếu API keys & UAT; chưa mở `ULT-018`).
+  - `ULT-019` — Creator Core MVP (`DONE (Technical)`: Production Template + Unified Video Creator + Production Workflow Orchestrator, kiểm thử bằng media thật + FFmpeg/FFprobe; AI generation live vẫn `NOT_RUN_LIVE`).
+- **Bản phát hành mới nhất**: `D:\Ultimate Studio\release\p0-ai-integration\UltimateStudio.exe` (`0.2.4-p0`)
 - **Ngân sách phát sinh được duyệt**: `0 USD` (mặc định; `FREE_MODE` chặn fallback trả phí, chỉ cho phép `FREE_QUOTA`, `LOCAL`, `HANDOFF`)
 - **Kết quả thực tế đã đạt trong ULT-017**:
   - **Audit P0 Catalog & Google AI Ecosystem**: đối chiếu 25 model Google (xem [GOOGLE_AI_ECOSYSTEM.md](GOOGLE_AI_ECOSYSTEM.md) và [GOOGLE_MODEL_MATRIX.md](GOOGLE_MODEL_MATRIX.md)); bổ sung `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it`, `gemini-3.8-pro`, phân tách 13 nhóm chức năng trong Model Center, ghi rõ các model P1/P2 (`Nano Banana`, `Imagen 4`, `Transcribe`, `Live`, `Lyria`, `Gemma local`) ở trạng thái `NOT_IMPLEMENTED`.

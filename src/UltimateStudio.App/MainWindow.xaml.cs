@@ -271,7 +271,10 @@ public partial class MainWindow : Window
                   voiceStudioModelCount: document.getElementById('tts-model').options.length,
                   costOptionsRenderedCount: document.querySelectorAll('#project-cost-options .list-item').length,
                   handoffBundleScenesCount: document.querySelectorAll('#handoff-bundle-scenes .list-item').length,
-                  smartRouterOutput: document.getElementById('rt-decision-box')?.textContent?.trim() || ''
+                  smartRouterOutput: document.getElementById('rt-decision-box')?.textContent?.trim() || '',
+                  scriptSourceOptionsCount: document.getElementById('uc-script-source')?.options?.length || 0,
+                  codexPanelRendered: !!document.getElementById('btn-codex-test-mcp'),
+                  codexTomlLength: (document.getElementById('codex-toml-preview')?.value || '').length
                 }))()
                 """);
             var afterStr = JsonSerializer.Deserialize<string>(afterRaw) ?? "{}";

@@ -189,3 +189,11 @@ public enum MediaProductionMethod
     HybridGraphicsAllowed,
     MotionClipRequired
 }
+
+public enum ScriptSourceMode
+{
+    Auto,
+    GeminiApi,
+    Codex,
+    Manual
+}

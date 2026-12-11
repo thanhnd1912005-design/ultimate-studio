@@ -172,12 +172,16 @@ public sealed class GeminiTextAdapter : ITextGenerationAdapter
                 var idx = 1;
                 foreach (var item in arr.EnumerateArray())
                 {
+                    var visualPrompt = item.TryGetProperty("visualPrompt", out var vp) ? vp.GetString()
+                        : item.TryGetProperty("videoPrompt", out var vidp) ? vidp.GetString()
+                        : item.TryGetProperty("imagePrompt", out var imgp) ? imgp.GetString()
+                        : fallbackIdea;
                     list.Add(new SceneDraft(
                         Id: $"scn-{Guid.NewGuid():N}"[..14],
                         ProjectId: projectId,
                         SceneIndex: item.TryGetProperty("sceneIndex", out var si) ? si.GetInt32() : idx,
                         Title: item.TryGetProperty("title", out var t) ? t.GetString() ?? $"Cảnh {idx}" : $"Cảnh {idx}",
-                        VisualPrompt: item.TryGetProperty("visualPrompt", out var vp) ? vp.GetString() ?? fallbackIdea : fallbackIdea,
+                        VisualPrompt: string.IsNullOrWhiteSpace(visualPrompt) ? fallbackIdea : visualPrompt,
                         Dialogue: item.TryGetProperty("dialogue", out var dl) ? dl.GetString() ?? "" : "",
                         Speaker: item.TryGetProperty("speaker", out var sp) ? sp.GetString() ?? "Narrator" : "Narrator",
                         DurationSec: item.TryGetProperty("durationSec", out var dur) ? Math.Clamp(dur.GetInt32(), 2, 15) : 6,

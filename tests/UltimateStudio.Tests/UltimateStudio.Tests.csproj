@@ -15,5 +15,6 @@
     <ProjectReference Include="..\..\src\UltimateStudio.Providers\UltimateStudio.Providers.csproj" />
     <ProjectReference Include="..\..\src\UltimateStudio.Storage\UltimateStudio.Storage.csproj" />
     <ProjectReference Include="..\..\src\UltimateStudio.App\UltimateStudio.App.csproj" />
+    <ProjectReference Include="..\..\src\UltimateStudio.Mcp\UltimateStudio.Mcp.csproj" />
   </ItemGroup>
 </Project>

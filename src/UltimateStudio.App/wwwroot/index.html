@@ -144,6 +144,17 @@
               <option value="MotionClipRequired">Bắt buộc clip chuyển động thật</option>
             </select>
 
+            <label class="field-label" for="uc-script-source">Nguồn xử lý kịch bản &amp; Scene Plan</label>
+            <div class="row-2">
+              <select id="uc-script-source" class="input">
+                <option value="Auto">AUTO (Ưu tiên Gemini Free → gợi ý Codex / Thủ công)</option>
+                <option value="GeminiApi">GEMINI_API (Tự động qua Google AI Studio)</option>
+                <option value="Codex">CODEX (ChatGPT Account via MCP STDIO)</option>
+                <option value="Manual">MANUAL (Tự dán kịch bản / JSON)</option>
+              </select>
+              <button id="btn-uc-switch-source" type="button" class="btn btn-secondary btn-sm">Đổi nguồn (giữ asset)</button>
+            </div>
+
             <label class="field-label">Nhân vật trong mẫu / dự án</label>
             <div id="uc-characters-box" class="list-stack"></div>
 
@@ -689,9 +700,36 @@
             <div class="row-3">
               <button id="btn-save-account" type="button" class="btn btn-primary">Lưu tài khoản (DPAPI)</button>
               <button id="btn-check-health" type="button" class="btn btn-secondary">Kiểm tra kết nối</button>
-              <button id="btn-open-account-console" type="button" class="btn btn-secondary">Mở trang quản lý</button>
+              <button id="btn-open-account-console" type="button" class="btn btn-secondary">Mở trang lấy Key</button>
+            </div>
+            <div class="row-3 mt-sm">
+              <button id="btn-open-aistudio-home" type="button" class="btn btn-secondary btn-sm">Mở AI Studio</button>
+              <button id="btn-open-cf-dash" type="button" class="btn btn-secondary btn-sm">Mở Cloudflare</button>
+              <button id="btn-open-flow-home" type="button" class="btn btn-secondary btn-sm">Mở Google Flow</button>
             </div>
             <div id="health-result" class="meta-line"></div>
+
+            <div class="card mt-lg">
+              <div class="row-between">
+                <strong>Codex (Tài khoản ChatGPT qua MCP STDIO)</strong>
+                <span id="codex-conn-badge" class="badge badge-warn">NOT_RUN_LIVE</span>
+              </div>
+              <p class="meta-line">Kết nối chính thức qua STDIO MCP (không trích xuất auth.json/cookie; không phải nguồn Video API miễn phí).</p>
+              <div id="codex-status-meta" class="meta-line"></div>
+              <div class="row-3 mt-sm">
+                <button id="btn-codex-refresh" type="button" class="btn btn-secondary btn-sm">Kiểm tra Codex CLI</button>
+                <button id="btn-codex-test-mcp" type="button" class="btn btn-primary btn-sm">Kiểm tra MCP Handshake</button>
+                <button id="btn-codex-save-config" type="button" class="btn btn-secondary btn-sm">Ghi ~/.codex/config.toml</button>
+              </div>
+              <div class="row-3 mt-sm">
+                <button id="btn-codex-copy-toml" type="button" class="btn btn-secondary btn-sm">Copy cấu hình TOML</button>
+                <button id="btn-codex-copy-prompt" type="button" class="btn btn-secondary btn-sm">Copy Prompt mẫu 45s</button>
+                <button id="btn-codex-open-terminal" type="button" class="btn btn-secondary btn-sm">Mở Terminal Codex</button>
+              </div>
+              <label class="field-label" for="codex-toml-preview">Cấu hình TOML ([mcp_servers.ultimate_studio] — bảo toàn cấu hình khác)</label>
+              <textarea id="codex-toml-preview" class="input textarea" rows="2" readonly></textarea>
+              <div id="codex-tools-box" class="meta-line mt-sm">Tools MCP: list_templates, create_project, save_production_plan, get_project_status, estimate_cost, run_stage, get_job_status, cancel_job, export_video</div>
+            </div>
 
             <h3 class="mt-lg">Danh sách tài khoản đã lưu (3 nguồn Google độc lập)</h3>
             <div id="accounts-list" class="list-stack"></div>

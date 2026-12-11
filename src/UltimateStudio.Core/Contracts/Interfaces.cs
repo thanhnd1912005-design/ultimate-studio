@@ -237,6 +237,8 @@ public interface IProductionWorkflowOrchestrator
     Task<ProductionWorkflowRun> RetryStageAsync(string runId, WorkflowStageKind stage, CancellationToken ct = default);
     Task<ProductionWorkflowRun> CancelRunAsync(string runId, CancellationToken ct = default);
     Task<ProductionWorkflowRun> ImportExternalScriptAsync(string runId, string rawScriptOrJson, CancellationToken ct = default);
+    Task<ProductionWorkflowRun> SetScriptSourceAsync(string runId, ScriptSourceMode sourceMode, CancellationToken ct = default);
+    Task<ProductionPlanSaveResult> SaveStructuredProductionPlanAsync(SaveProductionPlanRequest request, CancellationToken ct = default);
     Task<(ProductionWorkflowRun Run, AssetRecord Asset)> ImportExternalMediaAssetAsync(
         string runId,
         WorkflowStageKind targetStage,

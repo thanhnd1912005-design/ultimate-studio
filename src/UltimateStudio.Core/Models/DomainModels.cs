@@ -482,7 +482,9 @@ public sealed record ProductionWorkflowRun(
     IReadOnlyList<WorkflowStageState> Stages,
     string? FinalMp4AssetId,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    ScriptSourceMode ScriptSource = ScriptSourceMode.Auto,
+    int PlanVersion = 1);
 
 public sealed record StartCreatorWorkflowRequest(
     string? ExistingProjectId,
@@ -498,4 +500,44 @@ public sealed record StartCreatorWorkflowRequest(
     IReadOnlyList<string>? SelectedCharacterNames = null,
     MediaProductionMethod? ProductionMethod = null,
     string? ReferenceLink = null,
-    string? ReferenceAudioPath = null);
+    string? ReferenceAudioPath = null,
+    ScriptSourceMode ScriptSource = ScriptSourceMode.Auto);
+
+public sealed record ProductionPlanCharacterInput(
+    string Name,
+    string Role,
+    string AppearanceDescription,
+    string OutfitDescription,
+    string VoiceName = "Fenrir");
+
+public sealed record ProductionPlanSceneInput(
+    int SceneIndex,
+    string Title,
+    string VisualPrompt,
+    string Dialogue,
+    string Speaker = "Narrator",
+    int DurationSec = 6,
+    string? CameraMovement = null,
+    string? ActionDescription = null,
+    string? NegativePrompt = null,
+    string? AudioInstruction = null);
+
+public sealed record SaveProductionPlanRequest(
+    string ProjectId,
+    string SourceTag,
+    string? IdeaSummary,
+    string? AspectRatio,
+    int? TargetDurationSec,
+    IReadOnlyList<ProductionPlanCharacterInput> Characters,
+    IReadOnlyList<ProductionPlanSceneInput> Scenes,
+    bool PreserveCompletedAssets = true);
+
+public sealed record ProductionPlanSaveResult(
+    bool Success,
+    string ProjectId,
+    int PlanVersion,
+    int CharactersSaved,
+    int ScenesSaved,
+    int TotalDurationSec,
+    ProductionWorkflowRun? Run,
+    string? ErrorMessage = null);

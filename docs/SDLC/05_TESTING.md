@@ -1,6 +1,6 @@
-# 5. Testing — ULT-017: P0 Live Integration & Acceptance
+# 5. Testing — ULT-017 & ULT-020: AI Connectivity & Creator Production
 
-- **Ngày cập nhật**: `2026-12-10`
+- **Ngày cập nhật**: `2026-12-11`
 - **Chi phí thực tế**: `0 USD`
 
 | Test ID | Nội dung kiểm thử | Loại | Kết quả | Bằng chứng / Ghi chú |
@@ -23,7 +23,13 @@
 | UT-31 | `WorkflowOrchestrator_ReviewModeCheckpoints_ResumeAcrossRestart_HandlesMissingProvidersWithoutFakeAi` | Orchestrator / Persistence | **PASS** | Tạm dừng Review → restart SQLite → Resume; báo thiếu key và `Blocked` hợp lệ ở `$0` |
 | UT-32 | `CreatorCore_HaiChoQueDemo_ImportsExternalAssets_RunsAutoMode_ExportsRealMp4ViaFfprobe` | **REAL Local E2E** | **PASS** | Template Hài chó quê + nhập kịch bản/PNG/WAV/MP4 thật → FFmpeg H.264/AAC `720x1280` + `FFprobe` |
 | UT-33 | `WorkflowOrchestrator_CancelAndRetry_RespectZeroUsdBudget` | Orchestrator / Policy | **PASS** | Hủy & Retry giữ `$0` |
+| UT-34 | `McpStdioProcess_HandshakeDiscover9Tools_Create45sComedyAndPersistAcrossRestart` | **REAL STDIO MCP** | **PASS** | Chạy `UltimateStudio.Mcp.exe`, `initialize` + `tools/list` (9 tools), chặn tool lạ, lưu plan 45s `Cậu Vàng vay tiền Mực Lì`, Desktop đọc lại từ SQLite WAL, không lộ secret DPAPI |
+| UT-35 | `McpTools_ValidateInputs_GuardPathTraversal_DuplicateJobs_AndFreeMode` | Security / Guard | **PASS** | Chặn path traversal `..` & ngoài thư mục cho phép trên `export_video`, chặn gửi trùng job active, bảo vệ `FREE_MODE` `$0` |
+| UT-36 | `UnifiedScriptSourceSwitching_PreservesCompletedAssets_AndConcurrentSqliteWorks` | Orchestrator / Concurrency | **PASS** | Chuyển đổi `Auto ↔ Codex ↔ Manual ↔ GeminiApi` bảo toàn asset đã import và đọc/ghi SQLite đồng thời giữa Desktop & MCP |
+| UT-37 | `CodexPlan_WithRealFfmpegClip_RunsAutoEditorAndExportViaMcp` | **REAL Local FFmpeg via MCP** | **PASS** | Plan Codex 9:16 → nạp clip/WAV thật → `export_video` xuất MP4 H.264 720×1280 kiểm tra bằng `FFprobe` |
+| UI-P0-025 | `release/p0-ai-integration/UltimateStudio.exe --verify-ui` & `--benchmark` (`0.2.5-p0`) | Release UI + RAM | **PASS** | `scriptSourceOptionsCount=4`, `codexPanelRendered=true`, 8 screenshots; Desktop `165.1→173.8 MB WS`; MCP STDIO `53.5–54.7 MB WS / 14.9–15.1 MB Priv`; `0` residuals |
+| LIVE-CODEX | Chạy live Codex CLI kết nối `UltimateStudio.Mcp.exe` | Live Codex Client | **BLOCKED / NOT_RUN_LIVE** | Chưa cài `codex` CLI (`where codex` rỗng) và chưa có `%USERPROFILE%\.codex\config.toml` |
 | LIVE-FREE-AI | Chạy live Google Account Discovery, `Gemini 3.8 Flash`, `Gemini 3.8 Flash TTS`, `Cloudflare FLUX.1 Schnell` | Live Cloud API (`$0`) | **NOT_RUN_LIVE (UNCONFIGURED)** | Thiếu API key người dùng nhập trong DPAPI store (`studio.db` chưa có tài khoản) |
 | LIVE-VIDEO-AI | Chạy live AI Video (`Gemini Omni` / `MiniMax` / `Vertex Veo` / `Kling`) | Live Cloud API (Paid) | **BLOCKED / NOT_RUN_LIVE** | Ngân sách = `0 USD` và chưa có API key trả phí |
 | HW-P1-SURVEY | Khảo sát phần cứng CPU/GPU/VRAM/RAM/Disk D/CUDA/Python phục vụ `ULT-018` | System Probe (`REAL`) | **PASS** | Đã ghi đầy đủ vào [P1_READINESS.md](../P1_READINESS.md); không tải weights P1 |
-| UAT-017 | Người dùng mở app, thao tác thực tế, sản xuất demo & xác nhận nghiệm thu | UAT | **NOT RUN** | Đã mở `release/p0-ai-integration/UltimateStudio.exe` (`PID 20852`) |
+| UAT-017 | Người dùng mở app, thao tác thực tế, sản xuất demo & xác nhận nghiệm thu | UAT | **NOT RUN** | Chuẩn bị mở `release/p0-ai-integration/UltimateStudio.exe` (`0.2.5-p0`) |

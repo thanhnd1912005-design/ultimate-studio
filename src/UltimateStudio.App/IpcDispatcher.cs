@@ -26,6 +26,7 @@ public sealed class IpcDispatcher
 
     private readonly StudioRuntime _runtime;
     private readonly INativeFilePicker _picker;
+    private readonly CodexMcpStatusService _codexStatus = new();
     private string _activeProjectId = "proj-default";
 
     public IpcDispatcher(StudioRuntime runtime, INativeFilePicker picker)
@@ -62,7 +63,13 @@ public sealed class IpcDispatcher
                 "creator.retry_stage" => await RetryCreatorStageAsync(payload, ct),
                 "creator.cancel" => await CancelCreatorWorkflowAsync(payload, ct),
                 "creator.import_script" => await ImportCreatorScriptAsync(payload, ct),
+                "creator.set_script_source" => await SetCreatorScriptSourceAsync(payload, ct),
                 "creator.pick_import_media" => await PickAndImportCreatorMediaAsync(payload, ct),
+
+                "codex.status" => await _codexStatus.InspectAsync(refreshCli: true, ct),
+                "codex.test_mcp_handshake" => await _codexStatus.TestMcpStdioHandshakeAsync(_runtime.DataRoot, ct),
+                "codex.save_mcp_config" => await _codexStatus.SaveMcpConfigSafelyAsync(ct),
+                "codex.open_terminal" => OpenCodexTerminal(),
 
                 "account.save" => await SaveAccountAsync(payload, ct),
                 "account.delete" => await DeleteAccountAsync(payload, ct),
@@ -158,10 +165,11 @@ public sealed class IpcDispatcher
             new ProjectCostEstimateRequest(_activeProjectId, 60, 10, 2, true), ct);
         var templates = await _runtime.Repository.ListTemplatesAsync(ct);
         var activeWorkflowRun = await _runtime.Repository.GetLatestWorkflowRunAsync(_activeProjectId, ct);
+        var codex = await _codexStatus.InspectAsync(refreshCli: false, ct);
 
         return new
         {
-            appVersion = "0.2.4-p0",
+            appVersion = "0.2.5-p0",
             activeProjectId = _activeProjectId,
             dataRoot = _runtime.DataRoot,
             catalogVersion = _runtime.ProviderRegistry.CatalogVersion,
@@ -190,6 +198,7 @@ public sealed class IpcDispatcher
                 encoders = ffmpegStatus.Encoders,
                 installGuide = ffmpegStatus.InstallGuide
             },
+            codex,
             logs = _runtime.Logger.GetRecentLines(50)
         };
     }
@@ -345,9 +354,12 @@ public sealed class IpcDispatcher
         {
             nameof(GoogleAccessChannel.GoogleFlowSubscription) => "https://labs.google/fx/tools/flow",
             nameof(GoogleAccessChannel.GoogleCloudVertexAi) => "https://console.cloud.google.com/vertex-ai",
+            "google_ai_studio" => "https://aistudio.google.com/",
             "cloudflare" => "https://dash.cloudflare.com/",
             "minimax" => "https://platform.minimax.io/",
             "kling" => "https://kling.ai/dev",
+            "codex_mcp" => "https://developers.openai.com/codex/mcp",
+            "codex_auth" => "https://developers.openai.com/codex/auth",
             _ => "https://aistudio.google.com/apikey"
         };
         _picker.OpenExternalHttpsUrl(url);
@@ -1062,6 +1074,9 @@ public sealed class IpcDispatcher
             selectedChars = scEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
         }
 
+        var sourceStr = GetOptionalString(payload, "scriptSource") ?? nameof(ScriptSourceMode.Auto);
+        var scriptSource = Enum.TryParse<ScriptSourceMode>(sourceStr, true, out var parsedSrc) ? parsedSrc : ScriptSourceMode.Auto;
+
         var req = new StartCreatorWorkflowRequest(
             ExistingProjectId: GetOptionalString(payload, "existingProjectId"),
             ProjectName: GetOptionalString(payload, "projectName") ?? "",
@@ -1076,7 +1091,8 @@ public sealed class IpcDispatcher
             SelectedCharacterNames: selectedChars,
             ProductionMethod: prodMethod,
             ReferenceLink: GetOptionalString(payload, "referenceLink"),
-            ReferenceAudioPath: GetOptionalString(payload, "referenceAudioPath"));
+            ReferenceAudioPath: GetOptionalString(payload, "referenceAudioPath"),
+            ScriptSource: scriptSource);
 
         var run = await _runtime.WorkflowOrchestrator.StartOrRunAsync(req, ct);
         _activeProjectId = run.ProjectId;
@@ -1114,6 +1130,30 @@ public sealed class IpcDispatcher
         var text = GetRequiredString(payload, "scriptText");
         var run = await _runtime.WorkflowOrchestrator.ImportExternalScriptAsync(runId, text, ct);
         return new { run, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> SetCreatorScriptSourceAsync(JsonElement payload, CancellationToken ct)
+    {
+        var runId = GetRequiredString(payload, "runId");
+        var source = Enum.Parse<ScriptSourceMode>(GetRequiredString(payload, "scriptSource"), true);
+        var run = await _runtime.WorkflowOrchestrator.SetScriptSourceAsync(runId, source, ct);
+        return new { run, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private object OpenCodexTerminal()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("cmd.exe", "/k echo Ultimate Studio MCP ready && codex --help")
+            {
+                UseShellExecute = true
+            });
+            return new { launched = true };
+        }
+        catch (Exception ex)
+        {
+            return new { launched = false, error = ex.Message };
+        }
     }
 
     private async Task<object> PickAndImportCreatorMediaAsync(JsonElement payload, CancellationToken ct)

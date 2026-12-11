@@ -255,7 +255,9 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
             Stages: initialStages,
             FinalMp4AssetId: null,
             CreatedAt: now,
-            UpdatedAt: now);
+            UpdatedAt: now,
+            ScriptSource: request.ScriptSource,
+            PlanVersion: 1);
 
         if (!string.IsNullOrWhiteSpace(run.ReferenceAudioPath) && File.Exists(run.ReferenceAudioPath))
         {
@@ -335,6 +337,188 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
         run = run with { ExternalScriptText = rawScriptOrJson.Trim(), UpdatedAt = DateTimeOffset.UtcNow };
         await _repo.SaveWorkflowRunAsync(run, ct);
         return await RetryStageAsync(runId, WorkflowStageKind.Script, ct);
+    }
+
+    public async Task<ProductionWorkflowRun> SetScriptSourceAsync(string runId, ScriptSourceMode sourceMode, CancellationToken ct = default)
+    {
+        var run = await _repo.GetWorkflowRunAsync(runId, ct)
+            ?? throw new InvalidOperationException($"Không tìm thấy workflow run '{runId}'.");
+
+        var stages = run.Stages.ToList();
+        var scriptStage = GetStage(stages, WorkflowStageKind.Script);
+        if (scriptStage.Status != WorkflowStageStatus.Completed)
+        {
+            var hint = sourceMode switch
+            {
+                ScriptSourceMode.Codex => "Mở Codex CLI đã kết nối MCP để tạo kịch bản & lưu qua save_production_plan.",
+                ScriptSourceMode.Manual => "Dán kịch bản hoặc JSON phân cảnh vào ô nhập thủ công rồi chạy lại công đoạn Script.",
+                ScriptSourceMode.GeminiApi => "Kết nối Google AI Studio API Key (Free Tier) rồi bấm Tiếp tục.",
+                _ => "Dùng Gemini Free Tier nếu sẵn sàng, hoặc Codex (MCP) / nhập thủ công."
+            };
+            SetStage(stages, WorkflowStageKind.Script, WorkflowStageStatus.WaitingInput,
+                $"Đã chuyển nguồn kịch bản sang {sourceMode} (giữ nguyên toàn bộ tài nguyên đã có).",
+                null, hint);
+        }
+
+        var updated = run with
+        {
+            ScriptSource = sourceMode,
+            Stages = stages,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        await _repo.SaveWorkflowRunAsync(updated, ct);
+        return updated;
+    }
+
+    public async Task<ProductionPlanSaveResult> SaveStructuredProductionPlanAsync(
+        SaveProductionPlanRequest request,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.ProjectId))
+        {
+            return new ProductionPlanSaveResult(false, "", 0, 0, 0, 0, null, "Thiếu ProjectId.");
+        }
+
+        var project = await _repo.GetProjectAsync(request.ProjectId, ct);
+        if (project is null)
+        {
+            return new ProductionPlanSaveResult(false, request.ProjectId, 0, 0, 0, 0, null, $"Không tìm thấy project '{request.ProjectId}'.");
+        }
+
+        if (request.Scenes is null || request.Scenes.Count == 0)
+        {
+            return new ProductionPlanSaveResult(false, project.Id, 0, 0, 0, 0, null, "Production plan phải có ít nhất 1 cảnh.");
+        }
+
+        foreach (var s in request.Scenes)
+        {
+            if (string.IsNullOrWhiteSpace(s.Title) && string.IsNullOrWhiteSpace(s.VisualPrompt) && string.IsNullOrWhiteSpace(s.Dialogue))
+            {
+                return new ProductionPlanSaveResult(false, project.Id, 0, 0, 0, 0, null, $"Cảnh #{s.SceneIndex} bị trống toàn bộ nội dung.");
+            }
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var existingChars = (await _repo.ListCharactersAsync(project.Id, ct)).ToList();
+        var charCount = 0;
+        if (request.Characters is { Count: > 0 })
+        {
+            foreach (var ch in request.Characters)
+            {
+                if (string.IsNullOrWhiteSpace(ch.Name))
+                {
+                    continue;
+                }
+
+                var match = existingChars.FirstOrDefault(e => e.Name.Equals(ch.Name.Trim(), StringComparison.OrdinalIgnoreCase));
+                var saved = new CharacterProfile(
+                    Id: match?.Id ?? $"chr-{Guid.NewGuid():N}"[..14],
+                    ProjectId: project.Id,
+                    Name: ch.Name.Trim(),
+                    Role: string.IsNullOrWhiteSpace(ch.Role) ? (match?.Role ?? "Nhân vật chính") : ch.Role.Trim(),
+                    AppearanceDescription: string.IsNullOrWhiteSpace(ch.AppearanceDescription) ? (match?.AppearanceDescription ?? "") : ch.AppearanceDescription.Trim(),
+                    OutfitDescription: string.IsNullOrWhiteSpace(ch.OutfitDescription) ? (match?.OutfitDescription ?? "") : ch.OutfitDescription.Trim(),
+                    VoiceName: string.IsNullOrWhiteSpace(ch.VoiceName) ? (match?.VoiceName ?? "Fenrir") : ch.VoiceName.Trim(),
+                    ReferenceImageAssetId: match?.ReferenceImageAssetId,
+                    UpdatedAt: now);
+                await _repo.SaveCharacterAsync(saved, ct);
+                charCount++;
+            }
+        }
+        else
+        {
+            charCount = existingChars.Count;
+        }
+
+        var existingScenes = (await _repo.ListScenesAsync(project.Id, ct)).OrderBy(s => s.SceneIndex).ToList();
+        var newScenes = new List<SceneDraft>(request.Scenes.Count);
+        var orderIdx = 1;
+        foreach (var input in request.Scenes.OrderBy(s => s.SceneIndex))
+        {
+            var matched = request.PreserveCompletedAssets
+                ? existingScenes.FirstOrDefault(e => e.SceneIndex == (input.SceneIndex > 0 ? input.SceneIndex : orderIdx))
+                : null;
+            var dur = Math.Clamp(input.DurationSec <= 0 ? 6 : input.DurationSec, 2, 120);
+            newScenes.Add(new SceneDraft(
+                Id: matched?.Id ?? $"scn-{Guid.NewGuid():N}"[..14],
+                ProjectId: project.Id,
+                SceneIndex: input.SceneIndex > 0 ? input.SceneIndex : orderIdx,
+                Title: string.IsNullOrWhiteSpace(input.Title) ? $"Cảnh {orderIdx}" : input.Title.Trim(),
+                VisualPrompt: string.IsNullOrWhiteSpace(input.VisualPrompt) ? input.Dialogue.Trim() : input.VisualPrompt.Trim(),
+                Dialogue: input.Dialogue?.Trim() ?? string.Empty,
+                Speaker: string.IsNullOrWhiteSpace(input.Speaker) ? "Narrator" : input.Speaker.Trim(),
+                DurationSec: dur,
+                StoryboardAssetId: matched?.StoryboardAssetId,
+                VideoJobId: matched?.VideoJobId,
+                AudioAssetId: matched?.AudioAssetId,
+                UpdatedAt: now,
+                CameraMovement: input.CameraMovement?.Trim(),
+                ActionDescription: input.ActionDescription?.Trim(),
+                NegativePrompt: input.NegativePrompt?.Trim(),
+                AudioInstruction: input.AudioInstruction?.Trim(),
+                AspectRatio: string.IsNullOrWhiteSpace(request.AspectRatio) ? (matched?.AspectRatio ?? "9:16") : request.AspectRatio.Trim()));
+            orderIdx++;
+        }
+
+        await _repo.SaveScenesAsync(project.Id, newScenes, ct);
+        var totalDur = request.TargetDurationSec is > 0 ? request.TargetDurationSec.Value : newScenes.Sum(s => s.DurationSec);
+
+        var run = await _repo.GetLatestWorkflowRunAsync(project.Id, ct);
+        var nextVersion = (run?.PlanVersion ?? 0) + 1;
+        var srcMode = string.Equals(request.SourceTag, "CODEX", StringComparison.OrdinalIgnoreCase)
+            ? ScriptSourceMode.Codex
+            : string.Equals(request.SourceTag, "GEMINI_API", StringComparison.OrdinalIgnoreCase)
+                ? ScriptSourceMode.GeminiApi
+                : ScriptSourceMode.Manual;
+
+        var stages = run?.Stages.ToList() ?? AllStages.Select(s => new WorkflowStageState(
+            s, WorkflowStageStatus.NotStarted, "Chưa thực thi.", null, null, [], now)).ToList();
+
+        SetStage(stages, WorkflowStageKind.Input, WorkflowStageStatus.Completed,
+            $"Đã nhận ý tưởng & kế hoạch từ {request.SourceTag}.", null, null);
+        SetStage(stages, WorkflowStageKind.Script, WorkflowStageStatus.Completed,
+            $"Đã lưu {newScenes.Count} cảnh ({newScenes.Sum(s => s.DurationSec)}s) từ {request.SourceTag}.", null, null);
+        SetStage(stages, WorkflowStageKind.Characters, WorkflowStageStatus.Completed,
+            $"Đã lưu {charCount} hồ sơ nhân vật.", null, null);
+
+        var updatedRun = run is not null
+            ? run with
+            {
+                Idea = string.IsNullOrWhiteSpace(request.IdeaSummary) ? run.Idea : request.IdeaSummary.Trim(),
+                AspectRatio = string.IsNullOrWhiteSpace(request.AspectRatio) ? run.AspectRatio : request.AspectRatio.Trim(),
+                TargetDurationSec = totalDur,
+                ScriptSource = srcMode,
+                PlanVersion = nextVersion,
+                CurrentStage = WorkflowStageKind.Storyboard,
+                IsPaused = true,
+                Stages = stages,
+                UpdatedAt = now
+            }
+            : new ProductionWorkflowRun(
+                Id: $"run-{Guid.NewGuid():N}"[..14],
+                ProjectId: project.Id,
+                TemplateId: null,
+                Mode: WorkflowExecutionMode.Review,
+                Idea: request.IdeaSummary?.Trim() ?? project.Description,
+                ExternalScriptText: null,
+                ReferenceLink: null,
+                ReferenceAudioPath: null,
+                AspectRatio: string.IsNullOrWhiteSpace(request.AspectRatio) ? "9:16" : request.AspectRatio.Trim(),
+                TargetDurationSec: totalDur,
+                PreferredVoice: "Fenrir",
+                ProductionMethod: MediaProductionMethod.RealMotionPreferred,
+                CurrentStage: WorkflowStageKind.Storyboard,
+                IsPaused: true,
+                Stages: stages,
+                FinalMp4AssetId: null,
+                CreatedAt: now,
+                UpdatedAt: now,
+                ScriptSource: srcMode,
+                PlanVersion: nextVersion);
+
+        await _repo.SaveWorkflowRunAsync(updatedRun, ct);
+        _logger.Info($"Đã lưu production plan v{nextVersion} ({newScenes.Count} cảnh, {charCount} nhân vật) cho project {project.Id} từ {request.SourceTag}.");
+        return new ProductionPlanSaveResult(true, project.Id, nextVersion, charCount, newScenes.Count, newScenes.Sum(s => s.DurationSec), updatedRun);
     }
 
     public async Task<(ProductionWorkflowRun Run, AssetRecord Asset)> ImportExternalMediaAssetAsync(
@@ -514,26 +698,48 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
             return run with { Stages = stages };
         }
 
-        // B. Reuse existing scenes if already stored in project (e.g., template demo or resume).
+        // B. Reuse existing scenes if already stored in project (e.g., Codex MCP save_production_plan or resume).
         var existingScenes = await _repo.ListScenesAsync(run.ProjectId, ct);
         if (existingScenes.Count > 0)
         {
             var status = run.Mode == WorkflowExecutionMode.Review ? WorkflowStageStatus.WaitingApproval : WorkflowStageStatus.Completed;
             SetStage(stages, WorkflowStageKind.Script, status,
-                $"Tái sử dụng {existingScenes.Count} phân cảnh đã lưu trong dự án.",
+                $"Tái sử dụng {existingScenes.Count} phân cảnh đã lưu trong dự án ({run.ScriptSource}).",
                 null,
                 run.Mode == WorkflowExecutionMode.Review ? "Duyệt phân cảnh và bấm Tiếp tục." : null);
             return run with { Stages = stages };
         }
 
-        // C. Otherwise query SmartModelRouter (strictly respects $0 budget & available credentials).
+        // C. Explicit Codex or Manual mode without pre-saved plan -> return WAITING_INPUT cleanly (no infinite wait).
+        if (run.ScriptSource == ScriptSourceMode.Codex)
+        {
+            SetStage(stages, WorkflowStageKind.Script, WorkflowStageStatus.WaitingInput,
+                "Đang chờ Codex (ChatGPT Account qua MCP) gửi kịch bản & phân cảnh.",
+                "Chưa có production plan từ Codex.",
+                "Mở Codex CLI đã kết nối MCP server `ultimate_studio` và yêu cầu Codex lưu kịch bản bằng `save_production_plan`.");
+            return run with { Stages = stages };
+        }
+
+        if (run.ScriptSource == ScriptSourceMode.Manual)
+        {
+            SetStage(stages, WorkflowStageKind.Script, WorkflowStageStatus.WaitingInput,
+                "Đang chờ nhập kịch bản thủ công (MANUAL).",
+                "Chưa nhập kịch bản.",
+                "Dán kịch bản hoặc JSON phân cảnh vào Creator rồi bấm Nạp kịch bản.");
+            return run with { Stages = stages };
+        }
+
+        // D. AUTO or GEMINI_API -> query SmartModelRouter (strictly respects $0 budget & FREE_MODE).
         var decision = await _router.SelectBestModelAsync(run.ProjectId, ModelTaskType.ScriptPrompt, ct: ct);
         if (!decision.Allowed || string.IsNullOrWhiteSpace(decision.ProviderId) || string.IsNullOrWhiteSpace(decision.ModelId) || string.IsNullOrWhiteSpace(decision.AccountId))
         {
+            var hint = run.ScriptSource == ScriptSourceMode.Auto
+                ? "Chưa có Gemini Free Tier: dùng Codex (ChatGPT qua MCP), dán kịch bản thủ công, hoặc kết nối Google AI Studio Key."
+                : "Kết nối Google AI Studio API Key (Free Tier) hoặc đổi nguồn kịch bản sang CODEX / MANUAL.";
             SetStage(stages, WorkflowStageKind.Script, WorkflowStageStatus.WaitingInput,
-                "Thiếu nhà cung cấp kịch bản khả dụng (chưa kết nối Google AI Studio API Key).",
+                "Thiếu nhà cung cấp Gemini API khả dụng (đã giữ nguyên trạng thái an toàn ở ngân sách $0).",
                 decision.Reason,
-                "Kết nối Google AI Studio Key hoặc dán kịch bản từ ChatGPT/Codex để tiếp tục không cần API key.");
+                hint);
             return run with { Stages = stages };
         }
 

@@ -482,6 +482,25 @@ public sealed class ProductionEngine : IProductionEngine
 
     public async Task<string> ExportAssetAsync(string assetId, string destinationPath, CancellationToken ct = default)
     {
+        if (string.IsNullOrWhiteSpace(destinationPath) || destinationPath.Contains("..", StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Đường dẫn xuất file không hợp lệ hoặc chứa '..'.", nameof(destinationPath));
+        }
+
+        var fullDest = Path.GetFullPath(destinationPath);
+        if (string.IsNullOrWhiteSpace(Path.GetFileName(fullDest)))
+        {
+            throw new ArgumentException("Đường dẫn xuất phải chỉ định tên file cụ thể.", nameof(destinationPath));
+        }
+
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var progDir = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if ((!string.IsNullOrWhiteSpace(winDir) && fullDest.StartsWith(winDir, StringComparison.OrdinalIgnoreCase)) ||
+            (!string.IsNullOrWhiteSpace(progDir) && fullDest.StartsWith(progDir, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new UnauthorizedAccessException("Không được phép xuất file vào thư mục hệ thống Windows/Program Files.");
+        }
+
         var asset = await _repo.GetAssetAsync(assetId, ct)
             ?? throw new InvalidOperationException($"Không tìm thấy asset '{assetId}'.");
         if (!File.Exists(asset.FullPath))
@@ -489,14 +508,14 @@ public sealed class ProductionEngine : IProductionEngine
             throw new FileNotFoundException("File asset nội bộ không còn tồn tại.", asset.FullPath);
         }
 
-        var dir = Path.GetDirectoryName(destinationPath);
+        var dir = Path.GetDirectoryName(fullDest);
         if (!string.IsNullOrWhiteSpace(dir))
         {
             Directory.CreateDirectory(dir);
         }
 
-        File.Copy(asset.FullPath, destinationPath, overwrite: true);
-        return destinationPath;
+        File.Copy(asset.FullPath, fullDest, overwrite: true);
+        return fullDest;
     }
 
     public Task<AssetRecord> ImportRealImageAsync(
@@ -604,6 +623,11 @@ public sealed class ProductionEngine : IProductionEngine
         var result = await adapter.GenerateScriptAsync(request, model, account, secret, ct);
         if (result.Success)
         {
+            if (result.Scenes.Count == 0 || result.Scenes.All(s => string.IsNullOrWhiteSpace(s.VisualPrompt) && string.IsNullOrWhiteSpace(s.Dialogue)))
+            {
+                return new ScriptGenerationResult(false, result.RawText, [], ErrorCategory.Fatal, "AI Director trả về kế hoạch cảnh trống hoặc không hợp lệ trước khi lưu database.");
+            }
+
             await _repo.SaveScenesAsync(request.ProjectId, result.Scenes, ct);
             if (model.CostSource == CostSourceType.FreeQuota)
             {

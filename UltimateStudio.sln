@@ -1,4 +1,4 @@
-
+﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
@@ -14,6 +14,8 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UltimateStudio.App", "src\UltimateStudio.App\UltimateStudio.App.csproj", "{9FD58CF0-76B3-44CA-9DFC-5BB0301ECAE6}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UltimateStudio.Tests", "tests\UltimateStudio.Tests\UltimateStudio.Tests.csproj", "{96B0EC6D-9830-4477-AF91-EE714E96D256}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UltimateStudio.Mcp", "src\UltimateStudio.Mcp\UltimateStudio.Mcp.csproj", "{2E13B96B-1620-4E38-B8B7-E1B25F42385A}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -85,6 +87,18 @@ Global
 		{96B0EC6D-9830-4477-AF91-EE714E96D256}.Release|x64.Build.0 = Release|Any CPU
 		{96B0EC6D-9830-4477-AF91-EE714E96D256}.Release|x86.ActiveCfg = Release|Any CPU
 		{96B0EC6D-9830-4477-AF91-EE714E96D256}.Release|x86.Build.0 = Release|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Debug|x64.Build.0 = Debug|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Debug|x86.Build.0 = Debug|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Release|x64.ActiveCfg = Release|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Release|x64.Build.0 = Release|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Release|x86.ActiveCfg = Release|Any CPU
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -95,5 +109,6 @@ Global
 		{44BCD945-95E3-4B42-BEBE-D2067EC29EF0} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{9FD58CF0-76B3-44CA-9DFC-5BB0301ECAE6} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{96B0EC6D-9830-4477-AF91-EE714E96D256} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{2E13B96B-1620-4E38-B8B7-E1B25F42385A} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

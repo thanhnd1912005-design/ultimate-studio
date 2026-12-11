@@ -718,6 +718,29 @@
     document.getElementById('budget-allow-unknown').checked = b.allowUnknownCost;
     if (state.costEstimate) renderCostEstimateOptions(state.costEstimate);
 
+    const cx = state.codex;
+    if (cx) {
+      const badge = document.getElementById('codex-conn-badge');
+      if (badge) {
+        badge.textContent = cx.connected ? 'CONNECTED' : (cx.mcpExecutableFound ? 'NOT_RUN_LIVE' : 'UNAVAILABLE');
+        badge.className = `badge ${cx.connected ? 'badge-ok' : (cx.mcpExecutableFound ? 'badge-warn' : 'badge-err')}`;
+      }
+      const metaEl = document.getElementById('codex-status-meta');
+      if (metaEl) {
+        metaEl.innerHTML =
+          `Codex CLI: <strong>${cx.codexInstalled ? 'Đã cài' : 'Chưa cài'}</strong> (${escapeHtml(cx.loginStatusText || '')})<br/>` +
+          `Config TOML (${escapeHtml(cx.configPath || '')}): <strong>${cx.mcpServerConfigured ? 'Đã cấu hình [mcp_servers.ultimate_studio]' : (cx.configExists ? 'Chưa có ultimate_studio' : 'Chưa có file')}</strong><br/>` +
+          `MCP Server: <code>${escapeHtml(cx.mcpExecutablePath || '')}</code>${cx.mcpWorkingSetMb != null ? ` • RAM: ${cx.mcpWorkingSetMb} MB` : ''}` +
+          (cx.handshakeDetail ? `<br/>Handshake: <strong>${escapeHtml(cx.handshakeDetail)}</strong>` : '');
+      }
+      const tomlEl = document.getElementById('codex-toml-preview');
+      if (tomlEl) tomlEl.value = cx.tomlSnippet || '';
+      const toolsBox = document.getElementById('codex-tools-box');
+      if (toolsBox && cx.discoveredTools && cx.discoveredTools.length) {
+        toolsBox.textContent = `MCP Tools đã xác minh (${cx.discoveredTools.length}): ${cx.discoveredTools.join(', ')}`;
+      }
+    }
+
     const ledgerEl = document.getElementById('ledger-list');
     ledgerEl.innerHTML = state.ledger.length
       ? state.ledger.slice(0, MAX_LIST_ITEMS).map((l) => `
@@ -855,7 +878,9 @@
     }
 
     document.getElementById('uc-run-meta').textContent =
-      `Run: ${run.id} • Mode: ${run.mode} • Tỉ lệ: ${run.aspectRatio} • Thời lượng: ${run.targetDurationSec}s • Stage hiện tại: ${run.currentStage}${run.isPaused ? ' (Đang tạm dừng)' : ''}`;
+      `Run: ${run.id} • Nguồn: ${run.scriptSource || 'Auto'} (v${run.planVersion || 1}) • Mode: ${run.mode} • Tỉ lệ: ${run.aspectRatio} • Thời lượng: ${run.targetDurationSec}s • Stage: ${run.currentStage}${run.isPaused ? ' (Tạm dừng)' : ''}`;
+    const srcSel = document.getElementById('uc-script-source');
+    if (srcSel && run.scriptSource) srcSel.value = run.scriptSource;
     resumeBtn.disabled = !run.isPaused;
     cancelBtn.disabled = run.stages.every((s) => s.status === 'Completed' || s.status === 'Cancelled');
 
@@ -1625,6 +1650,7 @@
         voiceName: document.getElementById('uc-voice').value,
         selectedCharacterNames: selectedChars,
         productionMethod: document.getElementById('uc-prod-method').value,
+        scriptSource: document.getElementById('uc-script-source')?.value || 'Auto',
         referenceLink: document.getElementById('uc-ref-link').value,
         referenceAudioPath: document.getElementById('uc-ref-audio').value
       });
@@ -1690,6 +1716,70 @@
     if (!assetId) return;
     const res = await sendIpc('asset.export', { assetId });
     if (!res.cancelled) showToast(`Đã xuất MP4 tới: ${res.exportedPath}`);
+  });
+
+  document.getElementById('btn-uc-switch-source')?.addEventListener('click', async () => {
+    try {
+      const run = state.activeWorkflowRun;
+      const src = document.getElementById('uc-script-source')?.value || 'Auto';
+      if (!run) {
+        showToast(`Đã chọn nguồn kịch bản ${src} cho lượt chạy mới.`);
+        return;
+      }
+      const res = await sendIpc('creator.set_script_source', { runId: run.id, scriptSource: src });
+      applyState(res.state);
+      showToast(`Đã chuyển nguồn sang ${src} mà không mất dữ liệu cũ.`);
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-open-aistudio-home')?.addEventListener('click', () => sendIpc('account.open_console', { channelType: 'google_ai_studio' }));
+  document.getElementById('btn-open-cf-dash')?.addEventListener('click', () => sendIpc('account.open_console', { channelType: 'cloudflare' }));
+  document.getElementById('btn-open-flow-home')?.addEventListener('click', () => sendIpc('account.open_console', { channelType: 'GoogleFlowSubscription' }));
+
+  document.getElementById('btn-codex-refresh')?.addEventListener('click', async () => {
+    try {
+      state.codex = await sendIpc('codex.status');
+      renderAccountsAndBudget();
+      showToast(state.codex.codexInstalled ? 'Đã phát hiện Codex CLI.' : 'Chưa cài Codex CLI trên máy.');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-codex-test-mcp')?.addEventListener('click', async () => {
+    try {
+      showToast('Đang kiểm thử STDIO MCP handshake thật...');
+      state.codex = await sendIpc('codex.test_mcp_handshake');
+      renderAccountsAndBudget();
+      showToast(state.codex.handshakeDetail || state.codex.connectionStatusLabel);
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-codex-save-config')?.addEventListener('click', async () => {
+    try {
+      state.codex = await sendIpc('codex.save_mcp_config');
+      renderAccountsAndBudget();
+      showToast('Đã cập nhật [mcp_servers.ultimate_studio] vào ~/.codex/config.toml (an toàn).');
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('btn-codex-copy-toml')?.addEventListener('click', async () => {
+    const text = document.getElementById('codex-toml-preview')?.value || state.codex?.tomlSnippet || '';
+    if (text) {
+      await navigator.clipboard.writeText(text);
+      showToast('Đã copy cấu hình TOML cho Codex.');
+    }
+  });
+
+  document.getElementById('btn-codex-copy-prompt')?.addEventListener('click', async () => {
+    const prompt = state.codex?.samplePrompt || '';
+    if (prompt) {
+      await navigator.clipboard.writeText(prompt);
+      showToast('Đã copy prompt mẫu 45s (Cậu Vàng vay tiền Mực Lì).');
+    }
+  });
+
+  document.getElementById('btn-codex-open-terminal')?.addEventListener('click', async () => {
+    await sendIpc('codex.open_terminal');
+    showToast('Đã mở terminal Codex.');
   });
 
   sendIpc('bootstrap.state').then(applyState).catch((err) => showToast(err.message));

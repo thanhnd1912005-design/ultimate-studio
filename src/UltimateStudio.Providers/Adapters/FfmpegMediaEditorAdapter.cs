@@ -239,8 +239,24 @@ public sealed class FfmpegMediaEditorAdapter : IMediaEditorAdapter, IDisposable
         Directory.CreateDirectory(tempDir);
 
         await _renderSemaphore.WaitAsync(ct);
+        Mutex? crossProcessMutex = null;
+        var hasCrossMutex = false;
         try
         {
+            crossProcessMutex = new Mutex(false, "Local\\UltimateStudio_FfmpegRender_Lock");
+            while (!hasCrossMutex)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    hasCrossMutex = crossProcessMutex.WaitOne(250);
+                }
+                catch (AbandonedMutexException)
+                {
+                    hasCrossMutex = true;
+                }
+            }
+
             // Normalize each clip to uniform H.264 yuv420p if concatenating multiple clips or resizing.
             string videoInputPath;
             if (videoFilePaths.Count == 1 && targetWidth is null && targetHeight is null)
@@ -410,6 +426,12 @@ public sealed class FfmpegMediaEditorAdapter : IMediaEditorAdapter, IDisposable
         }
         finally
         {
+            if (hasCrossMutex && crossProcessMutex is not null)
+            {
+                try { crossProcessMutex.ReleaseMutex(); } catch { }
+            }
+
+            crossProcessMutex?.Dispose();
             _renderSemaphore.Release();
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }

@@ -663,6 +663,29 @@
   }
 
   function renderAccountsAndBudget() {
+    const readyGemini = (state.accounts || []).filter((a) => a.status === 'Ready' && a.providerId.startsWith('google_ai_studio'));
+    const gemBadge = document.getElementById('gemini-ready-badge');
+    if (gemBadge) {
+      gemBadge.textContent = readyGemini.length >= 2 ? 'GEMINI SẴN SÀNG' : (readyGemini.length === 1 ? 'CẦN THÊM TTS/KEY' : 'CHƯA CẤU HÌNH');
+      gemBadge.className = `badge ${readyGemini.length >= 2 ? 'badge-ok' : 'badge-warn'}`;
+    }
+
+    const usageBox = document.getElementById('gemini-usage-stats');
+    if (usageBox) {
+      const stats = state.usageStats || [];
+      if (stats.length) {
+        const totalReq = stats.reduce((s, x) => s + (x.requestCount || 0), 0);
+        const totalHit = stats.reduce((s, x) => s + (x.cacheHitCount || 0), 0);
+        const totalIn = stats.reduce((s, x) => s + (x.promptTokens || 0), 0);
+        const totalOut = stats.reduce((s, x) => s + (x.outputTokens || 0), 0);
+        usageBox.innerHTML =
+          `Thống kê thật: <strong>${totalReq}</strong> API calls • <strong>${totalHit}</strong> Cache Hits (0 token) • ` +
+          `Tokens: ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`;
+      } else {
+        usageBox.textContent = 'Chưa phát sinh API call nào hôm nay (0 tokens • Cache đang bật).';
+      }
+    }
+
     const accProv = document.getElementById('acc-provider');
     const prevAccProv = accProv.value;
     accProv.innerHTML = state.providers
@@ -687,7 +710,8 @@
             <div class="meta-line">${a.providerId} • ${a.authType}${a.externalProjectId ? ` • Project/Gói: ${escapeHtml(a.externalProjectId)}` : ''} • ${escapeHtml(a.scopeNote || 'Không có ghi chú')}</div>
             <div class="meta-line">${escapeHtml(syncText)}</div>
             <div class="row-gap mt-sm">
-              ${isGoogleApi ? `<button class="btn btn-secondary btn-sm btn-discover-account" data-acc-id="${a.id}">Đồng bộ danh sách model</button>` : ''}
+              ${isGoogleApi ? `<button class="btn btn-secondary btn-sm btn-discover-account" data-acc-id="${a.id}">Đồng bộ model</button>` : ''}
+              <button class="btn btn-secondary btn-sm btn-toggle-account" data-acc-id="${a.id}">${a.status === 'Disabled' ? 'Kích hoạt' : 'Tạm dừng'}</button>
               <button class="btn btn-danger btn-sm btn-del-account" data-acc-id="${a.id}">Xóa tài khoản</button>
             </div>
           </div>`;
@@ -851,11 +875,13 @@
     }
 
     const readyAccs = (state.accounts || []).filter((a) => a.status === 'Ready');
+    const geminiReady = readyAccs.some((a) => a.providerId === 'google_ai_studio_text') && readyAccs.some((a) => a.providerId === 'google_ai_studio_tts');
     const ffOk = state.ffmpeg?.available;
     const costNote = state.costEstimate?.options?.[0]?.unitBreakdown || 'Free Quota + Local';
     document.getElementById('uc-ai-status-summary').innerHTML =
-      `<strong>Nguồn khả dụng hiện tại:</strong> Tài khoản Ready: ${readyAccs.length} | FFmpeg Local: ${ffOk ? 'Sẵn sàng' : 'Chưa có'} | Ngân sách: $${Number(state.budget?.availableUsd || 0).toFixed(2)} (${state.budget?.mode})<br/>` +
-      `<strong>Ước tính Free Assisted:</strong> ${escapeHtml(costNote)}. Nếu thiếu API key, bạn vẫn có thể dán kịch bản, WAV hoặc Import MP4 trực tiếp ở cột bên phải.`;
+      `<strong>Gemini API:</strong> ${geminiReady ? '<span style="color:#34d399">Sẵn sàng (Script + TTS)</span>' : 'Chưa cấu hình Key'} | ` +
+      `<strong>FFmpeg Local:</strong> ${ffOk ? 'Sẵn sàng' : 'Chưa có'} | <strong>Ngân sách:</strong> $${Number(state.budget?.availableUsd || 0).toFixed(2)} (${state.budget?.mode})<br/>` +
+      `<strong>Quy trình Gemini-First:</strong> ${escapeHtml(costNote)}. Nếu chưa có Video API trả phí ở $0, có thể Import MP4 hoặc dùng Google Flow Handoff.`;
 
     const run = state.activeWorkflowRun;
     const resumeBtn = document.getElementById('btn-creator-resume');
@@ -1512,11 +1538,45 @@
       } catch (err) { showToast(err.message); }
       return;
     }
+    const toggleBtn = e.target.closest('.btn-toggle-account');
+    if (toggleBtn) {
+      try {
+        applyState(await sendIpc('account.toggle_status', { accountId: toggleBtn.dataset.accId }));
+        showToast('Đã cập nhật trạng thái tài khoản.');
+      } catch (err) { showToast(err.message); }
+      return;
+    }
     const delBtn = e.target.closest('.btn-del-account');
     if (!delBtn) return;
     applyState(await sendIpc('account.delete', { accountId: delBtn.dataset.accId }));
     showToast('Đã xóa tài khoản.');
   });
+
+  async function saveGeminiQuick(verifyAndSync) {
+    try {
+      const apiKey = document.getElementById('gemini-quick-key')?.value || '';
+      if (!apiKey.trim()) {
+        showToast('Vui lòng nhập Google AI Studio API Key.');
+        return;
+      }
+      if (verifyAndSync) showToast('Đang lưu DPAPI và đồng bộ model Gemini...');
+      const res = await sendIpc('account.save_gemini_suite', {
+        label: document.getElementById('gemini-quick-label')?.value || 'Gemini API Chính',
+        scopeNote: document.getElementById('gemini-quick-scope')?.value || 'Free Tier',
+        apiKey,
+        verifyAndSync
+      });
+      document.getElementById('gemini-quick-key').value = '';
+      applyState(res.state);
+      const syncMsg = res.discovery ? ` • ${res.discovery.message}` : '';
+      showToast(`Đã kích hoạt Gemini-First (Script + TTS)${syncMsg}`);
+    } catch (err) { showToast(err.message); }
+  }
+
+  document.getElementById('btn-gemini-quick-save')?.addEventListener('click', () => saveGeminiQuick(false));
+  document.getElementById('btn-gemini-quick-verify')?.addEventListener('click', () => saveGeminiQuick(true));
+  document.getElementById('btn-open-aistudio-key')?.addEventListener('click', () => sendIpc('account.open_console', { channelType: 'GoogleAiStudioApi' }));
+  document.getElementById('btn-uc-go-accounts')?.addEventListener('click', () => setActiveView('accounts'));
 
   document.getElementById('btn-save-budget').addEventListener('click', async () => {
     try {
@@ -1650,7 +1710,7 @@
         voiceName: document.getElementById('uc-voice').value,
         selectedCharacterNames: selectedChars,
         productionMethod: document.getElementById('uc-prod-method').value,
-        scriptSource: document.getElementById('uc-script-source')?.value || 'Auto',
+        scriptSource: document.getElementById('uc-script-source')?.value || 'GeminiApi',
         referenceLink: document.getElementById('uc-ref-link').value,
         referenceAudioPath: document.getElementById('uc-ref-audio').value
       });

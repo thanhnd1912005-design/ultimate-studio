@@ -72,6 +72,8 @@ public sealed class IpcDispatcher
                 "codex.open_terminal" => OpenCodexTerminal(),
 
                 "account.save" => await SaveAccountAsync(payload, ct),
+                "account.save_gemini_suite" => await SaveGeminiSuiteAccountAsync(payload, ct),
+                "account.toggle_status" => await ToggleAccountStatusAsync(payload, ct),
                 "account.delete" => await DeleteAccountAsync(payload, ct),
                 "account.discover_google_models" => await DiscoverGoogleModelsAsync(payload, ct),
                 "account.open_console" => OpenOfficialAccountConsole(payload),
@@ -165,11 +167,12 @@ public sealed class IpcDispatcher
             new ProjectCostEstimateRequest(_activeProjectId, 60, 10, 2, true), ct);
         var templates = await _runtime.Repository.ListTemplatesAsync(ct);
         var activeWorkflowRun = await _runtime.Repository.GetLatestWorkflowRunAsync(_activeProjectId, ct);
+        var usageStats = await _runtime.Repository.ListUsageStatsAsync(null, ct);
         var codex = await _codexStatus.InspectAsync(refreshCli: false, ct);
 
         return new
         {
-            appVersion = "0.2.5-p0",
+            appVersion = "0.2.6-p0",
             activeProjectId = _activeProjectId,
             dataRoot = _runtime.DataRoot,
             catalogVersion = _runtime.ProviderRegistry.CatalogVersion,
@@ -199,6 +202,7 @@ public sealed class IpcDispatcher
                 installGuide = ffmpegStatus.InstallGuide
             },
             codex,
+            usageStats,
             logs = _runtime.Logger.GetRecentLines(50)
         };
     }
@@ -326,6 +330,38 @@ public sealed class IpcDispatcher
 
         await _runtime.AccountManager.AddOrUpdateAccountAsync(
             accountId, providerId, label, authType, rawSecret, scopeNote, ct, channelType, extProjectId);
+        return await GetBootstrapStateAsync(ct);
+    }
+
+    private async Task<object> SaveGeminiSuiteAccountAsync(JsonElement payload, CancellationToken ct)
+    {
+        var label = GetOptionalString(payload, "label") ?? "Gemini API Chính";
+        var apiKey = GetRequiredString(payload, "apiKey");
+        var scopeNote = GetOptionalString(payload, "scopeNote") ?? "Free Tier (Gemini-First: Script + AI Director + TTS)";
+        var verifyNow = payload.TryGetProperty("verifyAndSync", out var vs) && vs.GetBoolean();
+
+        var created = await _runtime.AccountManager.SaveGeminiUnifiedKeyAsync(label, apiKey, scopeNote, ct);
+        GoogleDiscoveryResult? discovery = null;
+        if (verifyNow && created.Count > 0)
+        {
+            discovery = await _runtime.GoogleDiscovery.DiscoverModelsAsync(created[0], apiKey.Trim(), _runtime.ProviderRegistry, ct);
+            if (discovery.Success)
+            {
+                await _runtime.Repository.SaveDiscoveredModelsAsync(created[0].Id, discovery.Models, ct);
+                await _runtime.AccountManager.MarkAccountSyncedAsync(created[0].Id, discovery.SyncedAt, ct);
+            }
+        }
+
+        return new { accounts = created, discovery, state = await GetBootstrapStateAsync(ct) };
+    }
+
+    private async Task<object> ToggleAccountStatusAsync(JsonElement payload, CancellationToken ct)
+    {
+        var accountId = GetRequiredString(payload, "accountId");
+        var current = await _runtime.AccountManager.GetAccountAsync(accountId, ct)
+            ?? throw new InvalidOperationException("Không tìm thấy tài khoản.");
+        var nextStatus = current.Status == AccountStatus.Disabled ? AccountStatus.Ready : AccountStatus.Disabled;
+        await _runtime.AccountManager.SetAccountStatusAsync(accountId, nextStatus, null, ct);
         return await GetBootstrapStateAsync(ct);
     }
 

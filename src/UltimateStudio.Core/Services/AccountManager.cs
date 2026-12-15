@@ -129,6 +129,64 @@ public sealed class AccountManager : IAccountManager
         await _repo.SaveAccountAsync(existing with { LastSyncedAt = syncedAt, UpdatedAt = DateTimeOffset.UtcNow }, ct);
     }
 
+    /// <summary>
+    /// Kết nối 1 Gemini API Key duy nhất cho toàn bộ quy trình Gemini-first
+    /// (Kịch bản + AI Director + Giọng AI TTS), mã hóa bằng Windows DPAPI.
+    /// </summary>
+    public async Task<IReadOnlyList<AccountReference>> SaveGeminiUnifiedKeyAsync(
+        string label,
+        string apiKey,
+        string scopeNote = "Free Tier (Gemini-First: Script + AI Director + TTS)",
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            throw new ArgumentException("Gemini API Key không được để trống.", nameof(apiKey));
+        }
+
+        var cleanLabel = string.IsNullOrWhiteSpace(label) ? "Gemini API Chính" : label.Trim();
+        var textAcc = await AddOrUpdateAccountAsync(
+            null,
+            "google_ai_studio_text",
+            $"{cleanLabel} (Script & Director)",
+            "API_KEY",
+            apiKey.Trim(),
+            scopeNote,
+            ct,
+            GoogleAccessChannel.GoogleAiStudioApi);
+
+        var ttsAcc = await AddOrUpdateAccountAsync(
+            null,
+            "google_ai_studio_tts",
+            $"{cleanLabel} (Voice TTS)",
+            "API_KEY",
+            apiKey.Trim(),
+            scopeNote,
+            ct,
+            GoogleAccessChannel.GoogleAiStudioApi);
+
+        return [textAcc, ttsAcc];
+    }
+
+    public async Task<AccountReference> SetAccountStatusAsync(
+        string accountId,
+        AccountStatus status,
+        string? scopeNote = null,
+        CancellationToken ct = default)
+    {
+        var existing = await _repo.GetAccountAsync(accountId, ct)
+            ?? throw new InvalidOperationException($"Không tìm thấy tài khoản '{accountId}'.");
+
+        var updated = existing with
+        {
+            Status = status,
+            ScopeNote = string.IsNullOrWhiteSpace(scopeNote) ? existing.ScopeNote : scopeNote.Trim(),
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        await _repo.SaveAccountAsync(updated, ct);
+        return updated;
+    }
+
     public static GoogleAccessChannel InferChannelFromProvider(string providerId, IntegrationMode mode)
     {
         if (mode == IntegrationMode.LocalTool || providerId.Contains("ffmpeg", StringComparison.OrdinalIgnoreCase))

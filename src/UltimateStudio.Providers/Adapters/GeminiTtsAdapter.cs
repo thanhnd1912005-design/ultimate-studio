@@ -71,6 +71,17 @@ public sealed class GeminiTtsAdapter : ITtsProviderAdapter
         string secret,
         CancellationToken ct = default)
     {
+        var (ok, wav, cat, msg, _, _) = await SynthesizeWavDetailedAsync(request, model, account, secret, ct);
+        return (ok, wav, cat, msg);
+    }
+
+    public async Task<(bool Success, byte[]? WavBytes, ErrorCategory ErrorCategory, string? ErrorMessage, int PromptTokens, int OutputTokens)> SynthesizeWavDetailedAsync(
+        TtsGenerationRequest request,
+        ModelCapability model,
+        AccountReference account,
+        string secret,
+        CancellationToken ct = default)
+    {
         var url = $"{_config.BaseUrl.TrimEnd('/')}/v1beta/models/{Uri.EscapeDataString(model.Id)}:generateContent";
         var promptText = string.IsNullOrWhiteSpace(request.StyleInstruction)
             ? request.Text
@@ -98,40 +109,90 @@ public sealed class GeminiTtsAdapter : ITtsProviderAdapter
             }
         };
 
+        int[] backoffMs = [500, 1500];
+        for (var attempt = 0; attempt <= backoffMs.Length; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var msg = new HttpRequestMessage(HttpMethod.Post, url);
+                msg.Headers.Add("x-goog-api-key", secret.Trim());
+                msg.Content = HttpProviderHelper.JsonBody(payload);
+
+                using var resp = await _http.SendAsync(msg, ct);
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var cat = HttpFailureClassifier.Classify((int)resp.StatusCode, body);
+                    if ((int)resp.StatusCode is 408 or >= 500 && attempt < backoffMs.Length)
+                    {
+                        await Task.Delay(backoffMs[attempt], ct);
+                        continue;
+                    }
+
+                    return (false, null, cat, $"HTTP {(int)resp.StatusCode}: {LogRedactor.Redact(HttpProviderHelper.Truncate(body, 300))}", 0, 0);
+                }
+
+                var (rawBytes, mime) = ExtractAudioPart(body);
+                if (rawBytes is null || rawBytes.Length == 0)
+                {
+                    return (false, null, ErrorCategory.Fatal, "Phản hồi Gemini TTS không chứa dữ liệu âm thanh.", 0, 0);
+                }
+
+                var (pTok, oTok) = ExtractUsageTokens(body);
+                var wavBytes = mime.Contains("wav", StringComparison.OrdinalIgnoreCase)
+                    ? rawBytes
+                    : WrapPcmAsWav(rawBytes, ParseSampleRate(mime, 24000));
+
+                return (true, wavBytes, ErrorCategory.None, null, pTok, oTok);
+            }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+            {
+                if (attempt < backoffMs.Length)
+                {
+                    await Task.Delay(backoffMs[attempt], ct);
+                    continue;
+                }
+
+                return (false, null, ErrorCategory.Transient, "Timeout khi gọi Gemini TTS.", 0, 0);
+            }
+            catch (HttpRequestException ex)
+            {
+                if (attempt < backoffMs.Length)
+                {
+                    await Task.Delay(backoffMs[attempt], ct);
+                    continue;
+                }
+
+                return (false, null, ErrorCategory.Transient, LogRedactor.Redact(ex.Message), 0, 0);
+            }
+            catch (Exception ex)
+            {
+                return (false, null, ErrorCategory.Fatal, LogRedactor.Redact(ex.Message), 0, 0);
+            }
+        }
+
+        return (false, null, ErrorCategory.Fatal, "Không thể tạo giọng AI.", 0, 0);
+    }
+
+    private static (int PromptTokens, int OutputTokens) ExtractUsageTokens(string jsonBody)
+    {
         try
         {
-            using var msg = new HttpRequestMessage(HttpMethod.Post, url);
-            msg.Headers.Add("x-goog-api-key", secret.Trim());
-            msg.Content = HttpProviderHelper.JsonBody(payload);
-
-            using var resp = await _http.SendAsync(msg, ct);
-            var body = await resp.Content.ReadAsStringAsync(ct);
-            if (!resp.IsSuccessStatusCode)
+            using var doc = JsonDocument.Parse(jsonBody);
+            if (doc.RootElement.TryGetProperty("usageMetadata", out var usage))
             {
-                var cat = HttpFailureClassifier.Classify((int)resp.StatusCode, body);
-                return (false, null, cat, $"HTTP {(int)resp.StatusCode}: {LogRedactor.Redact(HttpProviderHelper.Truncate(body, 300))}");
+                return (
+                    usage.TryGetProperty("promptTokenCount", out var p) ? p.GetInt32() : 0,
+                    usage.TryGetProperty("candidatesTokenCount", out var o) ? o.GetInt32() : 0);
             }
-
-            var (rawBytes, mime) = ExtractAudioPart(body);
-            if (rawBytes is null || rawBytes.Length == 0)
-            {
-                return (false, null, ErrorCategory.Fatal, "Phản hồi Gemini TTS không chứa dữ liệu âm thanh.");
-            }
-
-            var wavBytes = mime.Contains("wav", StringComparison.OrdinalIgnoreCase)
-                ? rawBytes
-                : WrapPcmAsWav(rawBytes, ParseSampleRate(mime, 24000));
-
-            return (true, wavBytes, ErrorCategory.None, null);
         }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        catch
         {
-            return (false, null, ErrorCategory.Transient, "Timeout khi gọi Gemini TTS.");
+            // Optional metadata field.
         }
-        catch (Exception ex)
-        {
-            return (false, null, ErrorCategory.Fatal, LogRedactor.Redact(ex.Message));
-        }
+
+        return (0, 0);
     }
 
     public static byte[] WrapPcmAsWav(byte[] pcmData, int sampleRate = 24000, short channels = 1, short bitsPerSample = 16)

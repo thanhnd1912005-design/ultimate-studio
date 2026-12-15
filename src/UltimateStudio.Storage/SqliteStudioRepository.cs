@@ -102,6 +102,17 @@ public sealed class SqliteStudioRepository : IStudioRepository
             }
 
             await ApplyMigrationV5Async(conn, ct);
+            currentVersion = 5;
+        }
+
+        if (currentVersion < 6)
+        {
+            if (File.Exists(_dbPath))
+            {
+                File.Copy(_dbPath, $"{_dbPath}.bak.v{currentVersion}", overwrite: true);
+            }
+
+            await ApplyMigrationV6Async(conn, ct);
         }
     }
 
@@ -437,6 +448,46 @@ public sealed class SqliteStudioRepository : IStudioRepository
 
             INSERT INTO schema_migrations (version, name, applied_at)
             VALUES (5, 'creator_core_templates_and_workflow_orchestrator_v5', $now);
+            """;
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
+    private static async Task ApplyMigrationV6Async(SqliteConnection conn, CancellationToken ct)
+    {
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS ai_response_cache (
+                cache_key TEXT PRIMARY KEY,
+                task_type TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                asset_id TEXT NULL,
+                payload_json TEXT NULL,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS provider_usage_stats (
+                provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                usage_date_utc TEXT NOT NULL,
+                request_count INTEGER NOT NULL DEFAULT 0,
+                cache_hit_count INTEGER NOT NULL DEFAULT 0,
+                failure_count INTEGER NOT NULL DEFAULT 0,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (provider_id, model_id, account_id, usage_date_utc)
+            );
+
+            INSERT INTO schema_migrations (version, name, applied_at)
+            VALUES (6, 'gemini_cache_and_usage_stats_v6', $now);
             """;
         cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
         await cmd.ExecuteNonQueryAsync(ct);
@@ -1608,5 +1659,129 @@ public sealed class SqliteStudioRepository : IStudioRepository
         cmd.Parameters.AddWithValue("$ca", run.CreatedAt.ToString("O"));
         cmd.Parameters.AddWithValue("$ua", run.UpdatedAt.ToString("O"));
         await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<AiCacheEntry?> GetAiCacheAsync(string cacheKey, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT cache_key, task_type, provider_id, model_id, asset_id, payload_json, prompt_tokens, output_tokens, created_at
+            FROM ai_response_cache WHERE cache_key = $k;
+            """;
+        cmd.Parameters.AddWithValue("$k", cacheKey);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct))
+        {
+            return null;
+        }
+
+        return new AiCacheEntry(
+            CacheKey: r.GetString(0),
+            TaskType: r.GetString(1),
+            ProviderId: r.GetString(2),
+            ModelId: r.GetString(3),
+            AssetId: r.IsDBNull(4) ? null : r.GetString(4),
+            PayloadJson: r.IsDBNull(5) ? null : r.GetString(5),
+            PromptTokens: r.GetInt32(6),
+            OutputTokens: r.GetInt32(7),
+            CreatedAt: DateTimeOffset.Parse(r.GetString(8), CultureInfo.InvariantCulture));
+    }
+
+    public async Task SaveAiCacheAsync(AiCacheEntry entry, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO ai_response_cache (cache_key, task_type, provider_id, model_id, asset_id, payload_json, prompt_tokens, output_tokens, created_at)
+            VALUES ($k, $tt, $pid, $mid, $aid, $pj, $pt, $ot, $ca)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                asset_id = excluded.asset_id,
+                payload_json = excluded.payload_json,
+                prompt_tokens = excluded.prompt_tokens,
+                output_tokens = excluded.output_tokens,
+                created_at = excluded.created_at;
+            """;
+        cmd.Parameters.AddWithValue("$k", entry.CacheKey);
+        cmd.Parameters.AddWithValue("$tt", entry.TaskType);
+        cmd.Parameters.AddWithValue("$pid", entry.ProviderId);
+        cmd.Parameters.AddWithValue("$mid", entry.ModelId);
+        cmd.Parameters.AddWithValue("$aid", (object?)entry.AssetId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$pj", (object?)entry.PayloadJson ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$pt", entry.PromptTokens);
+        cmd.Parameters.AddWithValue("$ot", entry.OutputTokens);
+        cmd.Parameters.AddWithValue("$ca", entry.CreatedAt.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task IncrementUsageStatAsync(
+        string providerId,
+        string modelId,
+        string accountId,
+        int requestCount,
+        int cacheHitCount,
+        int failureCount,
+        long promptTokens,
+        long outputTokens,
+        CancellationToken ct = default)
+    {
+        var day = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var now = DateTimeOffset.UtcNow.ToString("O");
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO provider_usage_stats (provider_id, model_id, account_id, usage_date_utc, request_count, cache_hit_count, failure_count, prompt_tokens, output_tokens, updated_at)
+            VALUES ($pid, $mid, $aid, $day, $req, $hit, $fail, $pt, $ot, $ua)
+            ON CONFLICT(provider_id, model_id, account_id, usage_date_utc) DO UPDATE SET
+                request_count = provider_usage_stats.request_count + excluded.request_count,
+                cache_hit_count = provider_usage_stats.cache_hit_count + excluded.cache_hit_count,
+                failure_count = provider_usage_stats.failure_count + excluded.failure_count,
+                prompt_tokens = provider_usage_stats.prompt_tokens + excluded.prompt_tokens,
+                output_tokens = provider_usage_stats.output_tokens + excluded.output_tokens,
+                updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$pid", providerId);
+        cmd.Parameters.AddWithValue("$mid", modelId);
+        cmd.Parameters.AddWithValue("$aid", accountId);
+        cmd.Parameters.AddWithValue("$day", day);
+        cmd.Parameters.AddWithValue("$req", requestCount);
+        cmd.Parameters.AddWithValue("$hit", cacheHitCount);
+        cmd.Parameters.AddWithValue("$fail", failureCount);
+        cmd.Parameters.AddWithValue("$pt", promptTokens);
+        cmd.Parameters.AddWithValue("$ot", outputTokens);
+        cmd.Parameters.AddWithValue("$ua", now);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<ProviderUsageStat>> ListUsageStatsAsync(string? usageDateUtc = null, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = string.IsNullOrWhiteSpace(usageDateUtc)
+            ? "SELECT provider_id, model_id, account_id, usage_date_utc, request_count, cache_hit_count, failure_count, prompt_tokens, output_tokens, updated_at FROM provider_usage_stats ORDER BY updated_at DESC;"
+            : "SELECT provider_id, model_id, account_id, usage_date_utc, request_count, cache_hit_count, failure_count, prompt_tokens, output_tokens, updated_at FROM provider_usage_stats WHERE usage_date_utc = $day ORDER BY updated_at DESC;";
+        if (!string.IsNullOrWhiteSpace(usageDateUtc))
+        {
+            cmd.Parameters.AddWithValue("$day", usageDateUtc);
+        }
+
+        var list = new List<ProviderUsageStat>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new ProviderUsageStat(
+                r.GetString(0),
+                r.GetString(1),
+                r.GetString(2),
+                r.GetString(3),
+                r.GetInt32(4),
+                r.GetInt32(5),
+                r.GetInt32(6),
+                r.GetInt64(7),
+                r.GetInt64(8),
+                DateTimeOffset.Parse(r.GetString(9), CultureInfo.InvariantCulture)));
+        }
+
+        return list;
     }
 }

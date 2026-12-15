@@ -57,6 +57,17 @@ public interface ITtsProviderAdapter
         AccountReference account,
         string secret,
         CancellationToken ct = default);
+
+    async Task<(bool Success, byte[]? WavBytes, ErrorCategory ErrorCategory, string? ErrorMessage, int PromptTokens, int OutputTokens)> SynthesizeWavDetailedAsync(
+        TtsGenerationRequest request,
+        ModelCapability model,
+        AccountReference account,
+        string secret,
+        CancellationToken ct = default)
+    {
+        var (ok, wav, cat, msg) = await SynthesizeWavAsync(request, model, account, secret, ct);
+        return (ok, wav, cat, msg, 0, 0);
+    }
 }
 
 public interface IImageProviderAdapter
@@ -140,6 +151,12 @@ public interface IAccountManager
         GoogleAccessChannel? channelType = null,
         string? externalProjectId = null);
     Task MarkAccountSyncedAsync(string accountId, DateTimeOffset syncedAt, CancellationToken ct = default);
+    Task<IReadOnlyList<AccountReference>> SaveGeminiUnifiedKeyAsync(
+        string label,
+        string apiKey,
+        string scopeNote = "Free Tier (Gemini-First: Script + AI Director + TTS)",
+        CancellationToken ct = default);
+    Task<AccountReference> SetAccountStatusAsync(string accountId, AccountStatus status, string? scopeNote = null, CancellationToken ct = default);
     Task DeleteAccountAsync(string accountId, CancellationToken ct = default);
     Task<string?> ResolveSecretAsync(string accountId, CancellationToken ct = default);
 }
@@ -303,6 +320,20 @@ public interface IStudioRepository
     Task<ProductionWorkflowRun?> GetLatestWorkflowRunAsync(string projectId, CancellationToken ct = default);
     Task<ProductionWorkflowRun?> GetWorkflowRunAsync(string runId, CancellationToken ct = default);
     Task SaveWorkflowRunAsync(ProductionWorkflowRun run, CancellationToken ct = default);
+
+    Task<AiCacheEntry?> GetAiCacheAsync(string cacheKey, CancellationToken ct = default);
+    Task SaveAiCacheAsync(AiCacheEntry entry, CancellationToken ct = default);
+    Task IncrementUsageStatAsync(
+        string providerId,
+        string modelId,
+        string accountId,
+        int requestCount,
+        int cacheHitCount,
+        int failureCount,
+        long promptTokens,
+        long outputTokens,
+        CancellationToken ct = default);
+    Task<IReadOnlyList<ProviderUsageStat>> ListUsageStatsAsync(string? usageDateUtc = null, CancellationToken ct = default);
 }
 
 public interface IStudioLogger

@@ -193,7 +193,10 @@ public sealed record ScriptGenerationResult(
     string RawText,
     IReadOnlyList<SceneDraft> Scenes,
     ErrorCategory ErrorCategory,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    int PromptTokens = 0,
+    int OutputTokens = 0,
+    bool FromCache = false);
 
 public sealed record ImageGenerationRequest(
     string ProjectId,
@@ -225,7 +228,10 @@ public sealed record TtsGenerationResult(
     bool Success,
     AssetRecord? Asset,
     ErrorCategory ErrorCategory,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    int PromptTokens = 0,
+    int OutputTokens = 0,
+    bool FromCache = false);
 
 public sealed record CharacterProfile(
     string Id,
@@ -269,7 +275,8 @@ public sealed record MediaEditResult(
     string CommandSummary,
     ErrorCategory ErrorCategory,
     string? ErrorMessage,
-    MediaProbeResult? Probe = null);
+    MediaProbeResult? Probe = null,
+    string? SidecarSrtPath = null);
 
 public sealed record CostEstimate(
     decimal? Amount,
@@ -541,3 +548,26 @@ public sealed record ProductionPlanSaveResult(
     int TotalDurationSec,
     ProductionWorkflowRun? Run,
     string? ErrorMessage = null);
+
+public sealed record AiCacheEntry(
+    string CacheKey,
+    string TaskType,
+    string ProviderId,
+    string ModelId,
+    string? AssetId,
+    string? PayloadJson,
+    int PromptTokens,
+    int OutputTokens,
+    DateTimeOffset CreatedAt);
+
+public sealed record ProviderUsageStat(
+    string ProviderId,
+    string ModelId,
+    string AccountId,
+    string UsageDateUtc,
+    int RequestCount,
+    int CacheHitCount,
+    int FailureCount,
+    long PromptTokens,
+    long OutputTokens,
+    DateTimeOffset UpdatedAt);

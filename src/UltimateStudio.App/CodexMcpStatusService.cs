@@ -79,7 +79,7 @@ public sealed partial class CodexMcpStatusService
         var mcpFound = File.Exists(mcpExe);
         var snippet = BuildTomlSnippet(mcpExe);
 
-        if (refreshCli || _cachedCli is null)
+        if (refreshCli)
         {
             var codexExe = await DetectCodexExecutableAsync(ct);
             var installed = !string.IsNullOrWhiteSpace(codexExe);
@@ -89,26 +89,36 @@ public sealed partial class CodexMcpStatusService
             _cachedCli = (installed, codexExe, loggedIn, loginText);
         }
 
-        var (cliInstalled, cliExe, cliLoggedIn, cliLoginText) = _cachedCli.Value;
+        var (cliInstalled, cliExe, cliLoggedIn, cliLoginText) = _cachedCli
+            ?? (false, null, false, "Tùy chọn: bấm 'Kiểm tra Codex CLI' nếu muốn kiểm tra.");
 
         var configPath = GetCodexConfigPath();
-        var configExists = File.Exists(configPath);
+        var configExists = false;
         var existingServers = new List<string>();
         var configured = false;
 
-        if (configExists)
+        try
         {
-            var toml = await File.ReadAllTextAsync(configPath, ct);
-            foreach (Match m in McpServerSectionRegex().Matches(toml))
+            configExists = File.Exists(configPath);
+            if (configExists)
             {
-                var name = m.Groups["name"].Value.Trim();
-                if (!string.IsNullOrEmpty(name) && !existingServers.Contains(name, StringComparer.OrdinalIgnoreCase))
+                var toml = await File.ReadAllTextAsync(configPath, ct);
+                foreach (Match m in McpServerSectionRegex().Matches(toml))
                 {
-                    existingServers.Add(name);
+                    var name = m.Groups["name"].Value.Trim();
+                    if (!string.IsNullOrEmpty(name) && !existingServers.Contains(name, StringComparer.OrdinalIgnoreCase))
+                    {
+                        existingServers.Add(name);
+                    }
                 }
-            }
 
-            configured = existingServers.Contains("ultimate_studio", StringComparer.OrdinalIgnoreCase);
+                configured = existingServers.Contains("ultimate_studio", StringComparer.OrdinalIgnoreCase);
+            }
+        }
+        catch
+        {
+            // Codex config là tùy chọn; không làm gián đoạn khởi động Ultimate Studio nếu bị hạn chế quyền đọc.
+            configExists = false;
         }
 
         var connected = _lastHandshakeOk && mcpFound;

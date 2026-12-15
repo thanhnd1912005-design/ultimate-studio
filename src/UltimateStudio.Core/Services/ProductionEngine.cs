@@ -503,19 +503,28 @@ public sealed class ProductionEngine : IProductionEngine
 
         var asset = await _repo.GetAssetAsync(assetId, ct)
             ?? throw new InvalidOperationException($"Không tìm thấy asset '{assetId}'.");
-        if (!File.Exists(asset.FullPath))
+        if (File.Exists(asset.FullPath))
         {
-            throw new FileNotFoundException("File asset nội bộ không còn tồn tại.", asset.FullPath);
+            var dir = Path.GetDirectoryName(fullDest);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            File.Copy(asset.FullPath, fullDest, overwrite: true);
+
+            // Tự động sao chép file phụ đề .srt đi kèm (sidecar SRT) nếu tồn tại cạnh asset gốc.
+            var sourceSrt = Path.ChangeExtension(asset.FullPath, ".srt");
+            if (File.Exists(sourceSrt))
+            {
+                var destSrt = Path.ChangeExtension(fullDest, ".srt");
+                File.Copy(sourceSrt, destSrt, overwrite: true);
+            }
+
+            return fullDest;
         }
 
-        var dir = Path.GetDirectoryName(fullDest);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        File.Copy(asset.FullPath, fullDest, overwrite: true);
-        return fullDest;
+        throw new FileNotFoundException("File asset nội bộ không còn tồn tại.", asset.FullPath);
     }
 
     public Task<AssetRecord> ImportRealImageAsync(
@@ -611,6 +620,35 @@ public sealed class ProductionEngine : IProductionEngine
             ?? throw new InvalidOperationException($"Text adapter cho '{request.ProviderId}' chưa khả dụng.");
         var (account, secret) = await ResolveReadyAccountAsync(request.ProviderId, request.AccountId, ct);
 
+        // 1. Kiểm tra Cache theo SHA-256 để tiết kiệm token & quota khi thử lại hoặc chạy trùng ý tưởng.
+        var cacheKey = ComputeSha256Text($"script|{request.ProviderId}|{request.ModelId}|{request.Style}|{request.TargetSceneCount}|{request.Language}|{request.Idea.Trim()}");
+        var cached = await _repo.GetAiCacheAsync(cacheKey, ct);
+        if (cached is not null && !string.IsNullOrWhiteSpace(cached.PayloadJson))
+        {
+            try
+            {
+                var cachedScenes = JsonSerializer.Deserialize<List<SceneDraft>>(cached.PayloadJson);
+                if (cachedScenes is { Count: > 0 })
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    var rebound = cachedScenes.Select(s => s with
+                    {
+                        Id = $"scn-{Guid.NewGuid():N}"[..14],
+                        ProjectId = request.ProjectId,
+                        UpdatedAt = now
+                    }).ToList();
+                    await _repo.SaveScenesAsync(request.ProjectId, rebound, ct);
+                    await _repo.IncrementUsageStatAsync(request.ProviderId, request.ModelId, account.Id, 0, 1, 0, 0, 0, ct);
+                    _logger.Info($"Cache HIT kịch bản ({request.ModelId}, 0 tokens, key={cacheKey[..10]}).");
+                    return new ScriptGenerationResult(true, cached.PayloadJson, rebound, ErrorCategory.None, null, 0, 0, FromCache: true);
+                }
+            }
+            catch
+            {
+                // Ignore corrupted cache entry and regenerate cleanly.
+            }
+        }
+
         var est = new CostEstimate(model.EstimatedUnitPrice ?? 0m, model.PricingUnit,
             model.CostSource == CostSourceType.FreeQuota ? EstimateConfidence.Exact : EstimateConfidence.Estimated,
             $"Sinh kịch bản ({model.DisplayName})", model.CostSource);
@@ -620,24 +658,85 @@ public sealed class ProductionEngine : IProductionEngine
             return new ScriptGenerationResult(false, "", [], ErrorCategory.Quota, reason);
         }
 
-        var result = await adapter.GenerateScriptAsync(request, model, account, secret, ct);
+        var activeModel = model;
+        var result = await adapter.GenerateScriptAsync(request, activeModel, account, secret, ct);
+
+        // Intra-account Free Tier model fallback: nếu model chính FreeQuota gặp 429 (RateLimit/Quota), thử các model Free khác trong cùng tài khoản Gemini (không bao giờ nhảy sang Paid ở $0).
+        if (!result.Success &&
+            result.ErrorCategory is ErrorCategory.Quota or ErrorCategory.RateLimit &&
+            activeModel.CostSource == CostSourceType.FreeQuota)
+        {
+            _registry.UpdateModelStatus(activeModel.ProviderId, activeModel.Id, ModelRuntimeStatus.QuotaExhausted);
+            await _repo.IncrementUsageStatAsync(activeModel.ProviderId, activeModel.Id, account.Id, 1, 0, 1, 0, 0, ct);
+
+            foreach (var alt in _registry.GetModels(request.ProviderId)
+                         .Where(m => m.Id != activeModel.Id &&
+                                     m.IsEnabled &&
+                                     m.AdapterSupported &&
+                                     m.RuntimeStatus != ModelRuntimeStatus.Deprecated &&
+                                     m.RuntimeStatus != ModelRuntimeStatus.QuotaExhausted &&
+                                     m.CostSource == CostSourceType.FreeQuota))
+            {
+                _logger.Warn($"Model {activeModel.Id} chạm quota → chuyển dự phòng nội bộ Free Tier sang {alt.Id}.");
+                var altReq = request with { ModelId = alt.Id };
+                var altRes = await adapter.GenerateScriptAsync(altReq, alt, account, secret, ct);
+                if (altRes.Success)
+                {
+                    activeModel = alt;
+                    result = altRes;
+                    break;
+                }
+
+                if (altRes.ErrorCategory == ErrorCategory.Quota)
+                {
+                    _registry.UpdateModelStatus(alt.ProviderId, alt.Id, ModelRuntimeStatus.QuotaExhausted);
+                }
+
+                await _repo.IncrementUsageStatAsync(alt.ProviderId, alt.Id, account.Id, 1, 0, 1, 0, 0, ct);
+                if (altRes.ErrorCategory == ErrorCategory.Auth)
+                {
+                    result = altRes;
+                    break;
+                }
+            }
+        }
+
         if (result.Success)
         {
             if (result.Scenes.Count == 0 || result.Scenes.All(s => string.IsNullOrWhiteSpace(s.VisualPrompt) && string.IsNullOrWhiteSpace(s.Dialogue)))
             {
+                await _repo.IncrementUsageStatAsync(activeModel.ProviderId, activeModel.Id, account.Id, 1, 0, 1, result.PromptTokens, result.OutputTokens, ct);
                 return new ScriptGenerationResult(false, result.RawText, [], ErrorCategory.Fatal, "AI Director trả về kế hoạch cảnh trống hoặc không hợp lệ trước khi lưu database.");
             }
 
             await _repo.SaveScenesAsync(request.ProjectId, result.Scenes, ct);
-            if (model.CostSource == CostSourceType.FreeQuota)
+            await _repo.SaveAiCacheAsync(new AiCacheEntry(
+                CacheKey: cacheKey,
+                TaskType: nameof(ModelTaskType.ScriptPrompt),
+                ProviderId: activeModel.ProviderId,
+                ModelId: activeModel.Id,
+                AssetId: null,
+                PayloadJson: JsonSerializer.Serialize(result.Scenes),
+                PromptTokens: result.PromptTokens,
+                OutputTokens: result.OutputTokens,
+                CreatedAt: DateTimeOffset.UtcNow), ct);
+
+            await _repo.IncrementUsageStatAsync(activeModel.ProviderId, activeModel.Id, account.Id, 1, 0, 0, result.PromptTokens, result.OutputTokens, ct);
+            if (activeModel.CostSource == CostSourceType.FreeQuota)
             {
-                await _credits.RecordFreeUsageAsync(request.ProjectId, null, "FREE_QUOTA", 0m, $"AI Director: {model.Id}", ct);
+                var totalToks = result.PromptTokens + result.OutputTokens;
+                var unit = totalToks > 0 ? "API_TOKENS" : "FREE_QUOTA";
+                await _credits.RecordFreeUsageAsync(request.ProjectId, null, unit, totalToks, $"AI Director: {activeModel.Id}", ct);
             }
-            _registry.UpdateModelStatus(model.ProviderId, model.Id, ModelRuntimeStatus.Available);
+            _registry.UpdateModelStatus(activeModel.ProviderId, activeModel.Id, ModelRuntimeStatus.Available);
         }
-        else if (result.ErrorCategory == ErrorCategory.Quota)
+        else
         {
-            _registry.UpdateModelStatus(model.ProviderId, model.Id, ModelRuntimeStatus.QuotaExhausted);
+            await _repo.IncrementUsageStatAsync(activeModel.ProviderId, activeModel.Id, account.Id, 1, 0, 1, 0, 0, ct);
+            if (result.ErrorCategory == ErrorCategory.Quota)
+            {
+                _registry.UpdateModelStatus(activeModel.ProviderId, activeModel.Id, ModelRuntimeStatus.QuotaExhausted);
+            }
         }
 
         return result;
@@ -697,6 +796,20 @@ public sealed class ProductionEngine : IProductionEngine
             ?? throw new InvalidOperationException($"TTS adapter cho '{request.ProviderId}' chưa khả dụng.");
         var (account, secret) = await ResolveReadyAccountAsync(request.ProviderId, request.AccountId, ct);
 
+        // Kiểm tra cache WAV theo SHA-256 (voice + style + text) để bảo vệ hạn mức RPD.
+        var cacheKey = ComputeSha256Text($"tts|{request.ProviderId}|{request.ModelId}|{request.VoiceName}|{request.StyleInstruction?.Trim()}|{request.Text.Trim()}");
+        var cached = await _repo.GetAiCacheAsync(cacheKey, ct);
+        if (cached is not null && !string.IsNullOrWhiteSpace(cached.AssetId))
+        {
+            var existingAsset = await _repo.GetAssetAsync(cached.AssetId, ct);
+            if (existingAsset is not null && File.Exists(existingAsset.FullPath))
+            {
+                await _repo.IncrementUsageStatAsync(request.ProviderId, request.ModelId, account.Id, 0, 1, 0, 0, 0, ct);
+                _logger.Info($"Cache HIT giọng AI ({request.VoiceName}, 0 RPD, key={cacheKey[..10]}).");
+                return new TtsGenerationResult(true, existingAsset, ErrorCategory.None, null, 0, 0, FromCache: true);
+            }
+        }
+
         var est = new CostEstimate(model.EstimatedUnitPrice ?? 0m, model.PricingUnit,
             model.CostSource == CostSourceType.FreeQuota ? EstimateConfidence.Exact : EstimateConfidence.Estimated,
             $"Giọng AI ({model.DisplayName})", model.CostSource);
@@ -706,22 +819,35 @@ public sealed class ProductionEngine : IProductionEngine
             return new TtsGenerationResult(false, null, ErrorCategory.Quota, reason);
         }
 
-        var (ok, wavBytes, errCat, errMsg) = await adapter.SynthesizeWavAsync(request, model, account, secret, ct);
+        var (ok, wavBytes, errCat, errMsg, pTok, oTok) = await adapter.SynthesizeWavDetailedAsync(request, model, account, secret, ct);
         if (!ok || wavBytes is null || wavBytes.Length == 0)
         {
+            await _repo.IncrementUsageStatAsync(request.ProviderId, model.Id, account.Id, 1, 0, 1, pTok, oTok, ct);
             if (errCat == ErrorCategory.Quota) _registry.UpdateModelStatus(model.ProviderId, model.Id, ModelRuntimeStatus.QuotaExhausted);
-            return new TtsGenerationResult(false, null, errCat, errMsg);
+            return new TtsGenerationResult(false, null, errCat, errMsg, pTok, oTok);
         }
 
         var asset = await SaveGeneratedBinaryAssetAsync(request.ProjectId, wavBytes, ".wav", "audio/wav",
             new { model.ProviderId, model.Id, request.VoiceName, request.SceneId }, ct);
+        await _repo.SaveAiCacheAsync(new AiCacheEntry(
+            CacheKey: cacheKey,
+            TaskType: nameof(ModelTaskType.VoiceTts),
+            ProviderId: model.ProviderId,
+            ModelId: model.Id,
+            AssetId: asset.Id,
+            PayloadJson: null,
+            PromptTokens: pTok,
+            OutputTokens: oTok,
+            CreatedAt: DateTimeOffset.UtcNow), ct);
+        await _repo.IncrementUsageStatAsync(model.ProviderId, model.Id, account.Id, 1, 0, 0, pTok, oTok, ct);
         if (model.CostSource == CostSourceType.FreeQuota)
         {
-            await _credits.RecordFreeUsageAsync(request.ProjectId, null, "FREE_QUOTA", 0m, $"Voice TTS: {model.Id}", ct);
+            var totalToks = pTok + oTok;
+            await _credits.RecordFreeUsageAsync(request.ProjectId, null, totalToks > 0 ? "API_TOKENS" : "FREE_QUOTA", totalToks, $"Voice TTS: {model.Id} ({request.VoiceName})", ct);
         }
 
         _registry.UpdateModelStatus(model.ProviderId, model.Id, ModelRuntimeStatus.Available);
-        return new TtsGenerationResult(true, asset, ErrorCategory.None, null);
+        return new TtsGenerationResult(true, asset, ErrorCategory.None, null, pTok, oTok);
     }
 
     public async Task<MediaEditResult> RunAutoEditStageAsync(MediaEditRequest request, CancellationToken ct = default)
@@ -831,7 +957,7 @@ public sealed class ProductionEngine : IProductionEngine
             CreatedAt: DateTimeOffset.UtcNow);
         await _repo.SaveAssetAsync(outAsset, ct);
         await _credits.RecordFreeUsageAsync(request.ProjectId, null, "LOCAL", 0m, $"FFmpeg Auto Editor: {safeFileName}", ct);
-        return new MediaEditResult(true, outAsset, cmdSummary, ErrorCategory.None, null, probe);
+        return new MediaEditResult(true, outAsset, cmdSummary, ErrorCategory.None, null, probe, srtPath);
     }
 
     private async Task<(AccountReference Account, string Secret)> ResolveReadyAccountAsync(string providerId, string accountId, CancellationToken ct)

@@ -54,7 +54,7 @@
         <div class="split-grid">
           <div class="panel">
             <h2>Unified Video Creator &amp; Production Templates</h2>
-            <p class="meta-line">Tạo video theo Template &amp; Workflow 8 bước. Chạy được cả khi chưa có cloud API key bằng cách nhập kịch bản (ChatGPT/Codex), WAV hoặc clip MP4 thật.</p>
+            <p class="meta-line">Kiến trúc <strong>Gemini-First</strong>: chỉ cần 1 Gemini API Key để tự động tạo kịch bản, nhân vật, giọng đọc đa nhân vật và phụ đề SRT (Codex/Cloudflare hoàn toàn tùy chọn).</p>
 
             <label class="field-label" for="uc-template-select">1. Chọn Production Template</label>
             <select id="uc-template-select" class="input"></select>
@@ -95,8 +95,8 @@
             <label class="field-label" for="uc-idea">Ý tưởng video</label>
             <textarea id="uc-idea" class="input textarea" rows="2" placeholder="Nhập 1 câu ý tưởng..."></textarea>
 
-            <label class="field-label" for="uc-prewritten-script">Kịch bản có sẵn (tùy chọn — dán từ ChatGPT/Codex để chạy không cần Gemini Key)</label>
-            <textarea id="uc-prewritten-script" class="input textarea" rows="4" placeholder="Mỗi dòng 1 cảnh (ví dụ: 'Cậu Vàng ngồi bàn trà | Sáng nay trời se lạnh | Cậu Vàng') hoặc JSON scenes..."></textarea>
+            <label class="field-label" for="uc-prewritten-script">Kịch bản có sẵn (tùy chọn — dùng nếu muốn tự dán kịch bản không cần AI)</label>
+            <textarea id="uc-prewritten-script" class="input textarea" rows="4" placeholder="Bỏ trống để Gemini tự viết kịch bản từ Ý tưởng, hoặc dán mỗi dòng 1 cảnh / JSON scenes..."></textarea>
 
             <div class="row-3">
               <div>
@@ -147,10 +147,10 @@
             <label class="field-label" for="uc-script-source">Nguồn xử lý kịch bản &amp; Scene Plan</label>
             <div class="row-2">
               <select id="uc-script-source" class="input">
-                <option value="Auto">AUTO (Ưu tiên Gemini Free → gợi ý Codex / Thủ công)</option>
-                <option value="GeminiApi">GEMINI_API (Tự động qua Google AI Studio)</option>
-                <option value="Codex">CODEX (ChatGPT Account via MCP STDIO)</option>
+                <option value="GeminiApi" selected>GEMINI_API (Mặc định — Google AI Studio trực tiếp)</option>
+                <option value="Auto">AUTO (Ưu tiên Gemini API → Thủ công)</option>
                 <option value="Manual">MANUAL (Tự dán kịch bản / JSON)</option>
+                <option value="Codex">CODEX (Tùy chọn qua MCP STDIO)</option>
               </select>
               <button id="btn-uc-switch-source" type="button" class="btn btn-secondary btn-sm">Đổi nguồn (giữ asset)</button>
             </div>
@@ -170,7 +170,10 @@
             </div>
 
             <div id="uc-ai-status-summary" class="alert-warn mt-sm"></div>
-            <button id="btn-creator-start" type="button" class="btn btn-primary mt-md full-width">Bắt đầu sản xuất</button>
+            <div class="row-2 mt-sm">
+              <button id="btn-uc-go-accounts" type="button" class="btn btn-secondary btn-sm">Cấu hình Gemini API Key</button>
+              <button id="btn-creator-start" type="button" class="btn btn-primary btn-sm">Bắt đầu sản xuất</button>
+            </div>
           </div>
 
           <div class="panel">
@@ -661,60 +664,88 @@
       <section id="view-accounts" class="view">
         <div class="split-grid">
           <div class="panel">
-            <h2>Multi-Account Manager (DPAPI)</h2>
-            <p class="meta-line">API key mã hóa bằng Windows DPAPI. Với Cloudflare, nhập Account ID vào ô Phạm vi (hoặc JSON {"accountId","apiToken"}).</p>
-
-            <label class="field-label" for="acc-provider">Provider</label>
-            <select id="acc-provider" class="input"></select>
-            <div id="acc-key-guide" class="alert-warn mt-sm"></div>
-
-            <div class="row-2">
-              <div>
-                <label class="field-label" for="acc-channel">Kênh quyền truy cập (Google Ecosystem)</label>
-                <select id="acc-channel" class="input">
-                  <option value="GoogleAiStudioApi">Google AI Studio API (API Key)</option>
-                  <option value="GoogleFlowSubscription">Google Flow / Subscription (Handoff)</option>
-                  <option value="GoogleCloudVertexAi">Google Cloud Vertex AI (Billing)</option>
-                  <option value="OtherProvider">Nhà cung cấp khác (Cloudflare / MiniMax / Kling)</option>
-                  <option value="LocalTool">Công cụ Local</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" for="acc-ext-project">GCP Project ID / Gói (tùy chọn)</label>
-                <input id="acc-ext-project" class="input" placeholder="Ví dụ: my-gcp-proj hoặc AI Pro" />
-              </div>
-            </div>
-
-            <label class="field-label" for="acc-label">Tên gợi nhớ tài khoản</label>
-            <input id="acc-label" class="input" placeholder="Ví dụ: Google AI Studio Free #1" />
-
-            <label class="field-label" for="acc-auth-type">Phương thức xác thực</label>
-            <input id="acc-auth-type" class="input" value="API_KEY" />
-
-            <label class="field-label" for="acc-secret">API Key / Secret (để trống nếu chỉ Handoff)</label>
-            <input id="acc-secret" type="password" class="input" placeholder="Nhập API key / token..." />
-
-            <label class="field-label" for="acc-scope">Phạm vi / Account ID / Ghi chú quota</label>
-            <input id="acc-scope" class="input" placeholder="Ví dụ: Cloudflare Account ID hoặc gói Free Tier" />
-
-            <div class="row-3">
-              <button id="btn-save-account" type="button" class="btn btn-primary">Lưu tài khoản (DPAPI)</button>
-              <button id="btn-check-health" type="button" class="btn btn-secondary">Kiểm tra kết nối</button>
-              <button id="btn-open-account-console" type="button" class="btn btn-secondary">Mở trang lấy Key</button>
-            </div>
-            <div class="row-3 mt-sm">
-              <button id="btn-open-aistudio-home" type="button" class="btn btn-secondary btn-sm">Mở AI Studio</button>
-              <button id="btn-open-cf-dash" type="button" class="btn btn-secondary btn-sm">Mở Cloudflare</button>
-              <button id="btn-open-flow-home" type="button" class="btn btn-secondary btn-sm">Mở Google Flow</button>
-            </div>
-            <div id="health-result" class="meta-line"></div>
-
-            <div class="card mt-lg">
+            <div class="card" style="border-color: var(--accent);">
               <div class="row-between">
-                <strong>Codex (Tài khoản ChatGPT qua MCP STDIO)</strong>
+                <strong>Kết nối nhanh Gemini API (Gemini-First • 1 Key duy nhất)</strong>
+                <span id="gemini-ready-badge" class="badge badge-warn">CHƯA CẤU HÌNH</span>
+              </div>
+              <p class="meta-line">Chỉ cần dán 1 Google AI Studio API Key (mã hóa Windows DPAPI) để kích hoạt ngay <strong>Kịch bản AI, AI Director, Giọng nói TTS &amp; Đồng bộ Model</strong>. Không cần Codex, Antigravity hay Cloudflare.</p>
+              <div class="row-2 mt-sm">
+                <div>
+                  <label class="field-label" for="gemini-quick-label">Nhãn key (vd: Free Chính)</label>
+                  <input id="gemini-quick-label" class="input" value="Gemini API Chính" />
+                </div>
+                <div>
+                  <label class="field-label" for="gemini-quick-scope">Gói / Ghi chú hạn mức</label>
+                  <input id="gemini-quick-scope" class="input" value="Free Tier (500 RPD Flash-Lite / ~10 RPD TTS)" />
+                </div>
+              </div>
+              <label class="field-label" for="gemini-quick-key">Google AI Studio API Key</label>
+              <input id="gemini-quick-key" type="password" class="input" placeholder="AIza..." />
+              <div class="row-3 mt-sm">
+                <button id="btn-gemini-quick-save" type="button" class="btn btn-primary btn-sm">Lưu &amp; Kích hoạt (DPAPI)</button>
+                <button id="btn-gemini-quick-verify" type="button" class="btn btn-secondary btn-sm">Lưu &amp; Đồng bộ Model</button>
+                <button id="btn-open-aistudio-key" type="button" class="btn btn-secondary btn-sm">Lấy API Key miễn phí</button>
+              </div>
+              <div id="gemini-usage-stats" class="meta-line mt-sm">Chưa có thống kê sử dụng hôm nay.</div>
+            </div>
+
+            <details class="card mt-lg">
+              <summary style="cursor:pointer; font-weight:600;">Tùy chọn mở rộng: Multi-Account &amp; Provider khác (Cloudflare / Flow / Video API)</summary>
+              <p class="meta-line mt-sm">Chỉ cấu hình thêm nếu bạn muốn dùng Cloudflare FLUX, Vertex AI, MiniMax, Kling hoặc Google Flow Handoff.</p>
+
+              <label class="field-label" for="acc-provider">Provider</label>
+              <select id="acc-provider" class="input"></select>
+              <div id="acc-key-guide" class="alert-warn mt-sm"></div>
+
+              <div class="row-2">
+                <div>
+                  <label class="field-label" for="acc-channel">Kênh quyền truy cập (Google Ecosystem)</label>
+                  <select id="acc-channel" class="input">
+                    <option value="GoogleAiStudioApi">Google AI Studio API (API Key)</option>
+                    <option value="GoogleFlowSubscription">Google Flow / Subscription (Handoff)</option>
+                    <option value="GoogleCloudVertexAi">Google Cloud Vertex AI (Billing)</option>
+                    <option value="OtherProvider">Nhà cung cấp khác (Cloudflare / MiniMax / Kling)</option>
+                    <option value="LocalTool">Công cụ Local</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="acc-ext-project">GCP Project ID / Gói (tùy chọn)</label>
+                  <input id="acc-ext-project" class="input" placeholder="Ví dụ: my-gcp-proj hoặc AI Pro" />
+                </div>
+              </div>
+
+              <label class="field-label" for="acc-label">Tên gợi nhớ tài khoản</label>
+              <input id="acc-label" class="input" placeholder="Ví dụ: Cloudflare Free #1" />
+
+              <label class="field-label" for="acc-auth-type">Phương thức xác thực</label>
+              <input id="acc-auth-type" class="input" value="API_KEY" />
+
+              <label class="field-label" for="acc-secret">API Key / Secret (để trống nếu chỉ Handoff)</label>
+              <input id="acc-secret" type="password" class="input" placeholder="Nhập API key / token..." />
+
+              <label class="field-label" for="acc-scope">Phạm vi / Account ID / Ghi chú quota</label>
+              <input id="acc-scope" class="input" placeholder="Ví dụ: Cloudflare Account ID hoặc gói Free Tier" />
+
+              <div class="row-3">
+                <button id="btn-save-account" type="button" class="btn btn-primary">Lưu tài khoản (DPAPI)</button>
+                <button id="btn-check-health" type="button" class="btn btn-secondary">Kiểm tra kết nối</button>
+                <button id="btn-open-account-console" type="button" class="btn btn-secondary">Mở trang lấy Key</button>
+              </div>
+              <div class="row-3 mt-sm">
+                <button id="btn-open-aistudio-home" type="button" class="btn btn-secondary btn-sm">Mở AI Studio</button>
+                <button id="btn-open-cf-dash" type="button" class="btn btn-secondary btn-sm">Mở Cloudflare</button>
+                <button id="btn-open-flow-home" type="button" class="btn btn-secondary btn-sm">Mở Google Flow</button>
+              </div>
+              <div id="health-result" class="meta-line"></div>
+            </details>
+
+            <details class="card mt-sm">
+              <summary style="cursor:pointer; font-weight:600;">Tùy chọn mở rộng: Codex CLI qua MCP STDIO (không bắt buộc)</summary>
+              <div class="row-between mt-sm">
+                <span>Trạng thái MCP STDIO</span>
                 <span id="codex-conn-badge" class="badge badge-warn">NOT_RUN_LIVE</span>
               </div>
-              <p class="meta-line">Kết nối chính thức qua STDIO MCP (không trích xuất auth.json/cookie; không phải nguồn Video API miễn phí).</p>
               <div id="codex-status-meta" class="meta-line"></div>
               <div class="row-3 mt-sm">
                 <button id="btn-codex-refresh" type="button" class="btn btn-secondary btn-sm">Kiểm tra Codex CLI</button>
@@ -726,12 +757,12 @@
                 <button id="btn-codex-copy-prompt" type="button" class="btn btn-secondary btn-sm">Copy Prompt mẫu 45s</button>
                 <button id="btn-codex-open-terminal" type="button" class="btn btn-secondary btn-sm">Mở Terminal Codex</button>
               </div>
-              <label class="field-label" for="codex-toml-preview">Cấu hình TOML ([mcp_servers.ultimate_studio] — bảo toàn cấu hình khác)</label>
+              <label class="field-label" for="codex-toml-preview">Cấu hình TOML ([mcp_servers.ultimate_studio])</label>
               <textarea id="codex-toml-preview" class="input textarea" rows="2" readonly></textarea>
               <div id="codex-tools-box" class="meta-line mt-sm">Tools MCP: list_templates, create_project, save_production_plan, get_project_status, estimate_cost, run_stage, get_job_status, cancel_job, export_video</div>
-            </div>
+            </details>
 
-            <h3 class="mt-lg">Danh sách tài khoản đã lưu (3 nguồn Google độc lập)</h3>
+            <h3 class="mt-lg">Danh sách tài khoản đã lưu (DPAPI)</h3>
             <div id="accounts-list" class="list-stack"></div>
 
             <h3 class="mt-lg">Google Model Discovery (/v1beta/models — 0 token)</h3>

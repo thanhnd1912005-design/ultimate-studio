@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using UltimateStudio.Core.Contracts;
 using UltimateStudio.Core.Models;
 using UltimateStudio.Core.Services;
@@ -6,9 +7,10 @@ using UltimateStudio.Core.Services;
 namespace UltimateStudio.Providers.Adapters;
 
 /// <summary>
-/// Adapter cho Google AI Studio (Gemini 3.1 Flash-Lite) — sinh kịch bản, prompt và phân cảnh.
+/// Adapter cho Google AI Studio (Gemini Flash / Flash-Lite / Gemma) — sinh kịch bản, prompt và phân cảnh.
+/// Tích hợp retry transient có backoff, trích xuất usageMetadata và phục hồi JSON chịu lỗi.
 /// </summary>
-public sealed class GeminiTextAdapter : ITextGenerationAdapter
+public sealed partial class GeminiTextAdapter : ITextGenerationAdapter
 {
     private readonly HttpClient _http;
     private readonly ProviderConfig _config;
@@ -103,32 +105,88 @@ public sealed class GeminiTextAdapter : ITextGenerationAdapter
             generationConfig = genConfig
         };
 
+        int[] backoffMs = [500, 1500];
+        ScriptGenerationResult? lastErrorResult = null;
+
+        for (var attempt = 0; attempt <= backoffMs.Length; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var msg = new HttpRequestMessage(HttpMethod.Post, url);
+                msg.Headers.Add("x-goog-api-key", secret.Trim());
+                msg.Content = HttpProviderHelper.JsonBody(payload);
+
+                using var resp = await _http.SendAsync(msg, ct);
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var cat = HttpFailureClassifier.Classify((int)resp.StatusCode, body);
+                    lastErrorResult = new ScriptGenerationResult(false, "", [], cat, $"HTTP {(int)resp.StatusCode}: {LogRedactor.Redact(HttpProviderHelper.Truncate(body, 300))}");
+
+                    // Chỉ retry cho lỗi tạm thời 5xx hoặc 408/network; không retry Auth 401/403 hoặc 404.
+                    var shouldRetry = (int)resp.StatusCode is 408 or >= 500;
+                    if (!shouldRetry || attempt == backoffMs.Length)
+                    {
+                        return lastErrorResult;
+                    }
+
+                    await Task.Delay(backoffMs[attempt], ct);
+                    continue;
+                }
+
+                var rawText = ExtractCandidateText(body);
+                var (promptToks, outputToks) = ExtractUsageTokens(body);
+                var scenes = ParseScenes(request.ProjectId, rawText, request.Idea, sceneCount);
+                return new ScriptGenerationResult(true, rawText, scenes, ErrorCategory.None, null, promptToks, outputToks);
+            }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+            {
+                lastErrorResult = new ScriptGenerationResult(false, "", [], ErrorCategory.Transient, $"Timeout khi gọi {model.Id}.");
+                if (attempt == backoffMs.Length)
+                {
+                    return lastErrorResult;
+                }
+
+                await Task.Delay(backoffMs[attempt], ct);
+            }
+            catch (HttpRequestException ex)
+            {
+                lastErrorResult = new ScriptGenerationResult(false, "", [], ErrorCategory.Transient, LogRedactor.Redact(ex.Message));
+                if (attempt == backoffMs.Length)
+                {
+                    return lastErrorResult;
+                }
+
+                await Task.Delay(backoffMs[attempt], ct);
+            }
+            catch (Exception ex)
+            {
+                return new ScriptGenerationResult(false, "", [], ErrorCategory.Fatal, LogRedactor.Redact(ex.Message));
+            }
+        }
+
+        return lastErrorResult ?? new ScriptGenerationResult(false, "", [], ErrorCategory.Fatal, "Không thể tạo kịch bản.");
+    }
+
+    private static (int PromptTokens, int OutputTokens) ExtractUsageTokens(string jsonBody)
+    {
         try
         {
-            using var msg = new HttpRequestMessage(HttpMethod.Post, url);
-            msg.Headers.Add("x-goog-api-key", secret.Trim());
-            msg.Content = HttpProviderHelper.JsonBody(payload);
-
-            using var resp = await _http.SendAsync(msg, ct);
-            var body = await resp.Content.ReadAsStringAsync(ct);
-            if (!resp.IsSuccessStatusCode)
+            using var doc = JsonDocument.Parse(jsonBody);
+            if (doc.RootElement.TryGetProperty("usageMetadata", out var usage))
             {
-                var cat = HttpFailureClassifier.Classify((int)resp.StatusCode, body);
-                return new ScriptGenerationResult(false, "", [], cat, $"HTTP {(int)resp.StatusCode}: {LogRedactor.Redact(HttpProviderHelper.Truncate(body, 300))}");
+                var p = usage.TryGetProperty("promptTokenCount", out var pEl) ? pEl.GetInt32() : 0;
+                var o = usage.TryGetProperty("candidatesTokenCount", out var oEl) ? oEl.GetInt32() : 0;
+                return (p, o);
             }
+        }
+        catch
+        {
+            // Optional metadata field.
+        }
 
-            var rawText = ExtractCandidateText(body);
-            var scenes = ParseScenes(request.ProjectId, rawText, request.Idea, sceneCount);
-            return new ScriptGenerationResult(true, rawText, scenes, ErrorCategory.None, null);
-        }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return new ScriptGenerationResult(false, "", [], ErrorCategory.Transient, "Timeout khi gọi Gemini Flash-Lite.");
-        }
-        catch (Exception ex)
-        {
-            return new ScriptGenerationResult(false, "", [], ErrorCategory.Fatal, LogRedactor.Redact(ex.Message));
-        }
+        return (0, 0);
     }
 
     private static string ExtractCandidateText(string jsonBody)
@@ -152,16 +210,7 @@ public sealed class GeminiTextAdapter : ITextGenerationAdapter
     private static IReadOnlyList<SceneDraft> ParseScenes(string projectId, string rawText, string fallbackIdea, int targetCount)
     {
         var now = DateTimeOffset.UtcNow;
-        var clean = rawText.Trim();
-        if (clean.StartsWith("```", StringComparison.Ordinal))
-        {
-            var firstBrace = clean.IndexOf('{');
-            var lastBrace = clean.LastIndexOf('}');
-            if (firstBrace >= 0 && lastBrace > firstBrace)
-            {
-                clean = clean[firstBrace..(lastBrace + 1)];
-            }
-        }
+        var clean = CleanJsonEnvelope(rawText);
 
         try
         {
@@ -224,4 +273,21 @@ public sealed class GeminiTextAdapter : ITextGenerationAdapter
                 UpdatedAt: now)
         ];
     }
+
+    private static string CleanJsonEnvelope(string rawText)
+    {
+        var text = (rawText ?? string.Empty).Trim();
+        var start = text.IndexOf('{');
+        var end = text.LastIndexOf('}');
+        if (start >= 0 && end > start)
+        {
+            text = text[start..(end + 1)];
+        }
+
+        // Loại bỏ trailing commas trước } hoặc ] theo kỹ thuật phục hồi JSON từ video-ai-tools.
+        return TrailingCommaRegex().Replace(text, "$1");
+    }
+
+    [GeneratedRegex(@",\s*([\}\]])")]
+    private static partial Regex TrailingCommaRegex();
 }

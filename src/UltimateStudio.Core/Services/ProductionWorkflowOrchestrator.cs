@@ -444,7 +444,7 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
                 ProjectId: project.Id,
                 SceneIndex: input.SceneIndex > 0 ? input.SceneIndex : orderIdx,
                 Title: string.IsNullOrWhiteSpace(input.Title) ? $"Cảnh {orderIdx}" : input.Title.Trim(),
-                VisualPrompt: string.IsNullOrWhiteSpace(input.VisualPrompt) ? input.Dialogue.Trim() : input.VisualPrompt.Trim(),
+                VisualPrompt: string.IsNullOrWhiteSpace(input.VisualPrompt) ? (input.Dialogue?.Trim() ?? string.Empty) : input.VisualPrompt.Trim(),
                 Dialogue: input.Dialogue?.Trim() ?? string.Empty,
                 Speaker: string.IsNullOrWhiteSpace(input.Speaker) ? "Narrator" : input.Speaker.Trim(),
                 DurationSec: dur,
@@ -734,10 +734,10 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
         if (!decision.Allowed || string.IsNullOrWhiteSpace(decision.ProviderId) || string.IsNullOrWhiteSpace(decision.ModelId) || string.IsNullOrWhiteSpace(decision.AccountId))
         {
             var hint = run.ScriptSource == ScriptSourceMode.Auto
-                ? "Chưa có Gemini Free Tier: dùng Codex (ChatGPT qua MCP), dán kịch bản thủ công, hoặc kết nối Google AI Studio Key."
-                : "Kết nối Google AI Studio API Key (Free Tier) hoặc đổi nguồn kịch bản sang CODEX / MANUAL.";
+                ? "Kết nối Google AI Studio API Key (1 key miễn phí) trong Tài khoản & Credit, hoặc dán kịch bản thủ công."
+                : "Kết nối Google AI Studio API Key (Free Tier) trong Tài khoản & Credit để sinh kịch bản tự động.";
             SetStage(stages, WorkflowStageKind.Script, WorkflowStageStatus.WaitingInput,
-                "Thiếu nhà cung cấp Gemini API khả dụng (đã giữ nguyên trạng thái an toàn ở ngân sách $0).",
+                "Thiếu Google AI Studio API Key (giữ an toàn ở ngân sách $0).",
                 decision.Reason,
                 hint);
             return run with { Stages = stages };
@@ -807,10 +807,20 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
         var decision = await _router.SelectBestModelAsync(run.ProjectId, ModelTaskType.ImageStoryboard, ct: ct);
         if (!decision.Allowed || string.IsNullOrWhiteSpace(decision.ProviderId) || string.IsNullOrWhiteSpace(decision.ModelId) || string.IsNullOrWhiteSpace(decision.AccountId))
         {
+            // Nếu đã cấu hình Gemini API (chế độ Gemini-first), Cloudflare chỉ là tùy chọn — không chặn hoặc bắt người dùng kết nối Cloudflare!
+            var geminiDecision = await _router.SelectBestModelAsync(run.ProjectId, ModelTaskType.ScriptPrompt, ct: ct);
+            if (geminiDecision.Allowed)
+            {
+                SetStage(stages, WorkflowStageKind.Storyboard, WorkflowStageStatus.Completed,
+                    "Bỏ qua ảnh Storyboard Cloudflare (tùy chọn; tiếp tục quy trình Gemini-First).",
+                    null, null);
+                return;
+            }
+
             SetStage(stages, WorkflowStageKind.Storyboard, WorkflowStageStatus.WaitingInput,
-                "Thiếu Cloudflare Workers AI key cho Storyboard (không chặn dựng MP4 nếu đã có clip).",
+                "Tùy chọn: chưa cấu hình ảnh tham chiếu / Cloudflare FLUX (không bắt buộc khi dùng Gemini-First).",
                 decision.Reason,
-                "Nhập ảnh PNG/JPG ngoài hoặc kết nối Cloudflare FLUX Token.");
+                "Kết nối Gemini API hoặc Cloudflare FLUX (tùy chọn), hay nhập ảnh PNG/JPG ngoài.");
             return;
         }
 
@@ -857,8 +867,60 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
             return;
         }
 
-        var scenes = await _repo.ListScenesAsync(run.ProjectId, ct);
-        var combinedDialogue = string.Join(" ", scenes.Select(s => s.Dialogue).Where(d => !string.IsNullOrWhiteSpace(d)));
+        var scenes = (await _repo.ListScenesAsync(run.ProjectId, ct)).OrderBy(s => s.SceneIndex).ToList();
+        var chars = await _repo.ListCharactersAsync(run.ProjectId, ct);
+        var dialogueScenes = scenes.Where(s => !string.IsNullOrWhiteSpace(s.Dialogue)).ToList();
+
+        string ResolveVoiceForSpeaker(string speaker)
+        {
+            var match = chars.FirstOrDefault(c => c.Name.Equals(speaker, StringComparison.OrdinalIgnoreCase));
+            return !string.IsNullOrWhiteSpace(match?.VoiceName) ? match.VoiceName : run.PreferredVoice;
+        }
+
+        var distinctVoices = dialogueScenes
+            .Select(s => ResolveVoiceForSpeaker(s.Speaker))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // Nếu có nhiều giọng nhân vật khác nhau và <= 6 cảnh có thoại, tạo WAV riêng theo từng giọng (có SHA-256 cache từng câu) để hội thoại sinh động, phân biệt nhân vật!
+        if (dialogueScenes.Count is > 1 and <= 6 && distinctVoices.Count > 1)
+        {
+            var generatedIds = new List<string>();
+            for (var i = 0; i < scenes.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(scenes[i].Dialogue)) continue;
+                var voice = ResolveVoiceForSpeaker(scenes[i].Speaker);
+                var lineRes = await _engine.RunVoiceStageAsync(new TtsGenerationRequest(
+                    run.ProjectId,
+                    decision.ProviderId,
+                    decision.ModelId,
+                    decision.AccountId,
+                    scenes[i].Dialogue,
+                    voice,
+                    scenes[i].AudioInstruction,
+                    scenes[i].Id), ct);
+
+                if (!lineRes.Success || lineRes.Asset is null)
+                {
+                    SetStage(stages, WorkflowStageKind.Voice, WorkflowStageStatus.Failed,
+                        $"Tạo giọng AI cảnh #{scenes[i].SceneIndex} ({voice}) thất bại.",
+                        lineRes.ErrorMessage,
+                        "Kiểm tra hạn mức Gemini TTS (~10 RPD) hoặc import file WAV.");
+                    return;
+                }
+
+                scenes[i] = scenes[i] with { AudioAssetId = lineRes.Asset.Id, UpdatedAt = DateTimeOffset.UtcNow };
+                generatedIds.Add(lineRes.Asset.Id);
+            }
+
+            await _repo.SaveScenesAsync(run.ProjectId, scenes, ct);
+            SetStage(stages, WorkflowStageKind.Voice, WorkflowStageStatus.Completed,
+                $"Đã tạo {generatedIds.Count} đoạn giọng AI đa nhân vật ({string.Join(", ", distinctVoices)}) bằng {decision.ModelId}.",
+                null, null, generatedIds);
+            return;
+        }
+
+        var combinedDialogue = string.Join(" ", dialogueScenes.Select(s => s.Dialogue));
         if (string.IsNullOrWhiteSpace(combinedDialogue))
         {
             combinedDialogue = run.Idea;
@@ -869,7 +931,7 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
         if (ttsRes.Success && ttsRes.Asset is not null)
         {
             SetStage(stages, WorkflowStageKind.Voice, WorkflowStageStatus.Completed,
-                $"Đã tạo giọng AI WAV bằng {decision.ModelId}.",
+                $"Đã tạo giọng AI WAV bằng {decision.ModelId}{(ttsRes.FromCache ? " (Cache 0 RPD)" : "")}.",
                 null, null, [ttsRes.Asset.Id]);
         }
         else
@@ -952,7 +1014,40 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
             }
         }
 
-        var srt = (template?.BurnSubtitles ?? true) ? BuildSrtFromScenes(scenes) : null;
+        var orderedAudioIds = new List<string>();
+        foreach (var s in scenes.OrderBy(x => x.SceneIndex))
+        {
+            if (!string.IsNullOrWhiteSpace(s.AudioAssetId) &&
+                audioAssets.Any(a => a.Id == s.AudioAssetId) &&
+                !orderedAudioIds.Contains(s.AudioAssetId))
+            {
+                orderedAudioIds.Add(s.AudioAssetId);
+            }
+        }
+        foreach (var a in audioAssets)
+        {
+            if (!orderedAudioIds.Contains(a.Id))
+            {
+                orderedAudioIds.Add(a.Id);
+            }
+        }
+
+        // Đo thời lượng audio thực tế bằng FFprobe để căn timing SRT chuẩn xác (học hỏi từ video-ai-tools).
+        double totalAudioDurSec = 0;
+        var assetsById = audioAssets.ToDictionary(a => a.Id);
+        foreach (var aid in orderedAudioIds)
+        {
+            if (assetsById.TryGetValue(aid, out var audioAsset))
+            {
+                var probe = await _mediaEditor.ProbeMediaAsync(audioAsset.FullPath, ct);
+                if (probe.Success && probe.DurationSeconds > 0)
+                {
+                    totalAudioDurSec += probe.DurationSeconds;
+                }
+            }
+        }
+
+        var srt = (template?.BurnSubtitles ?? true) ? BuildSrtFromScenes(scenes, totalAudioDurSec > 0 ? totalAudioDurSec : null) : null;
         var (tw, th) = run.AspectRatio switch
         {
             "16:9" => (1280, 720),
@@ -963,7 +1058,7 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
         var editRes = await _engine.RunAutoEditStageAsync(new MediaEditRequest(
             ProjectId: run.ProjectId,
             VideoAssetIds: orderedVideoIds,
-            AudioAssetIds: audioAssets.Select(a => a.Id).ToList(),
+            AudioAssetIds: orderedAudioIds,
             OutputFileName: $"creator_{run.ProjectId}.mp4",
             SubtitleSrtContent: srt,
             BgmAudioAssetId: null,
@@ -1103,22 +1198,30 @@ public sealed partial class ProductionWorkflowOrchestrator : IProductionWorkflow
         return parsed;
     }
 
-    private static string? BuildSrtFromScenes(IReadOnlyList<SceneDraft> scenes)
+    private static string? BuildSrtFromScenes(IReadOnlyList<SceneDraft> scenes, double? measuredAudioDurationSec = null)
     {
         if (scenes.Count == 0) return null;
+        var ordered = scenes.OrderBy(x => x.SceneIndex).Where(s => !string.IsNullOrWhiteSpace(s.Dialogue)).ToList();
+        if (ordered.Count == 0) return null;
+
+        var totalNominalSec = ordered.Sum(s => Math.Max(1.0, s.DurationSec));
+        var scale = measuredAudioDurationSec is > 1.0 && totalNominalSec > 0
+            ? measuredAudioDurationSec.Value / totalNominalSec
+            : 1.0;
+
         var sb = new StringBuilder();
         double cursor = 0;
         var idx = 1;
-        foreach (var s in scenes.OrderBy(x => x.SceneIndex))
+        foreach (var s in ordered)
         {
-            if (string.IsNullOrWhiteSpace(s.Dialogue)) continue;
+            var dur = Math.Max(0.8, s.DurationSec * scale);
             var start = TimeSpan.FromSeconds(cursor);
-            var end = TimeSpan.FromSeconds(cursor + Math.Max(1, s.DurationSec));
+            var end = TimeSpan.FromSeconds(cursor + dur);
             sb.AppendLine(idx.ToString());
             sb.AppendLine($"{FormatSrt(start)} --> {FormatSrt(end)}");
             sb.AppendLine(s.Dialogue.Trim());
             sb.AppendLine();
-            cursor += Math.Max(1, s.DurationSec);
+            cursor += dur;
             idx++;
         }
 
